@@ -7,6 +7,7 @@
 #include <app.h>
 #include <bc_diff.h>
 #include <cpu/guest_thread.h>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <decompressor.h>
@@ -58,6 +59,9 @@
 #include <dlfcn.h>
 #include <time.h>
 #include <sched.h>
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 #if defined(ASYNC_PSO_DEBUG) || defined(PSO_CACHING)
@@ -1026,6 +1030,8 @@ static uint32_t g_drawConstantOffsets[3];
 static uint32_t g_drawConstantPageIndex;
 static const RenderBuffer* g_drawConstantBuffer;
 static bool g_stageGuestBuffers = false;
+static bool g_fastBufferUploads = false;
+static bool g_batchRenderQueue = false;
 static bool g_discardDepthCopyLoad = false;
 static bool g_useDepthTransfer = false;
 static bool g_useColorTransfer = false;
@@ -1288,6 +1294,53 @@ static xxHashMap<std::pair<uint32_t, std::unique_ptr<RenderSampler>>> g_samplerS
 static Mutex g_vertexDeclarationMutex;
 static xxHashMap<GuestVertexDeclaration*> g_vertexDeclarations;
 
+template<typename T>
+static void ByteSwapCopy(void* __restrict dstVoid, const void* __restrict srcVoid, size_t byteSize) noexcept
+{
+    static_assert(sizeof(T) == 2 || sizeof(T) == 4);
+
+    auto* __restrict dst = static_cast<uint8_t*>(dstVoid);
+    const auto* __restrict src = static_cast<const uint8_t*>(srcVoid);
+    const size_t packedBytes = (byteSize / sizeof(T)) * sizeof(T);
+    size_t i = 0;
+
+#if defined(__aarch64__)
+    const auto reverseVec = [](uint8x16_t v) noexcept -> uint8x16_t
+    {
+        if constexpr (sizeof(T) == 4)
+            return vreinterpretq_u8_u32(vrev32q_u8(v));
+        else
+            return vreinterpretq_u8_u16(vrev16q_u8(v));
+    };
+
+    for (; i + 64 <= packedBytes; i += 64)
+    {
+        const uint8x16_t v0 = reverseVec(vld1q_u8(src + i + 0));
+        const uint8x16_t v1 = reverseVec(vld1q_u8(src + i + 16));
+        const uint8x16_t v2 = reverseVec(vld1q_u8(src + i + 32));
+        const uint8x16_t v3 = reverseVec(vld1q_u8(src + i + 48));
+        vst1q_u8(dst + i + 0, v0);
+        vst1q_u8(dst + i + 16, v1);
+        vst1q_u8(dst + i + 32, v2);
+        vst1q_u8(dst + i + 48, v3);
+    }
+
+    for (; i + 16 <= packedBytes; i += 16)
+        vst1q_u8(dst + i, reverseVec(vld1q_u8(src + i)));
+#endif
+
+    for (; i + sizeof(T) <= packedBytes; i += sizeof(T))
+    {
+        T value;
+        memcpy(&value, src + i, sizeof(T));
+        value = ByteSwap(value);
+        memcpy(dst + i, &value, sizeof(T));
+    }
+
+    if (packedBytes < byteSize)
+        memcpy(dst + packedBytes, src + packedBytes, byteSize - packedBytes);
+}
+
 struct UploadBuffer
 {
     static constexpr size_t SIZE = 16 * 1024 * 1024;
@@ -1347,6 +1400,15 @@ struct UploadAllocator
 
         if constexpr (TByteSwap)
         {
+            if constexpr (sizeof(T) == 2 || sizeof(T) == 4)
+            {
+                if (g_fastBufferUploads)
+                {
+                    ByteSwapCopy<T>(result.memory, memory, size);
+                    return result;
+                }
+            }
+
             auto destination = reinterpret_cast<T*>(result.memory);
 
             for (size_t i = 0; i < size; i += sizeof(T))
@@ -1601,11 +1663,16 @@ static void PurgeSurfaceVariantFramebuffers()
 }
 
 static std::atomic<uint64_t> g_completedCopyBatchId{ 0 };
+static std::atomic<bool> g_copyQueueFaulted{ false };
 
 static inline void EnsureTextureCopyCompleted(const GuestBaseTexture* texture)
 {
-    if (texture != nullptr && texture->pendingCopyBatchId > g_completedCopyBatchId.load(std::memory_order_acquire))
+    if (texture != nullptr &&
+        texture->pendingCopyBatchId > g_completedCopyBatchId.load(std::memory_order_acquire) &&
+        !g_copyQueueFaulted.load(std::memory_order_acquire))
+    {
         Video::FlushPendingUploads();
+    }
 }
 
 static void DestructTempResources()
@@ -1828,6 +1895,14 @@ struct ShaderConstantRange
     uint32_t size;
 };
 
+struct DepthStencilQuery
+{
+    std::mutex mutex;
+    std::condition_variable ready;
+    GuestSurface* surface = nullptr;
+    bool complete = false;
+};
+
 enum class RenderCommandType
 {
     SetRenderState,
@@ -1840,6 +1915,7 @@ enum class RenderCommandType
     StretchRect,
     SetRenderTarget,
     SetDepthStencilSurface,
+    GetDepthStencil,
     ExecutePendingStretchRectCommands,
     Clear,
     SetViewport,
@@ -1888,7 +1964,13 @@ struct RenderCommand
         struct
         {
             GuestBuffer* buffer;
-            RenderBuffer* upload;
+            union
+            {
+                RenderBuffer* upload;
+                uint8_t* stagedData;
+            };
+            uint32_t stagedCapacity;
+            uint32_t stagedSize;
         } unlockBuffer;
 
         struct
@@ -1909,6 +1991,8 @@ struct RenderCommand
             GuestSurface* depthStencil;
             DepthCopyDestination plannedDestination;
         } setDepthStencilSurface;
+
+        DepthStencilQuery* getDepthStencil;
 
         struct 
         {
@@ -2041,6 +2125,7 @@ struct RenderCommand
 };
 
 static_assert(sizeof(decltype(RenderCommand::setDrawShaderConstants)) <= sizeof(decltype(RenderCommand::drawPrimitiveUP)));
+static_assert(sizeof(decltype(RenderCommand::unlockBuffer)) <= sizeof(decltype(RenderCommand::drawPrimitiveUP)));
 
 static moodycamel::BlockingConcurrentQueue<RenderCommand> g_renderQueue;
 static moodycamel::ProducerToken g_orderedRenderProducer(g_renderQueue);
@@ -2048,23 +2133,89 @@ static std::mutex g_renderProducerMutex;
 
 static bool EnqueueRenderCommand(const RenderCommand& cmd)
 {
-    if (!g_stageGuestBuffers)
+    if (!g_stageGuestBuffers && !g_batchRenderQueue)
         return g_renderQueue.enqueue(cmd);
 
-    // Work submitted from a guest worker must precede draws enqueued after that worker finishes.
+    // Work submitted across single/bulk calls, D3D ownership handoffs, and guest workers
+    // must preserve strict global FIFO order in g_renderQueue.
     std::lock_guard lock(g_renderProducerMutex);
     return g_renderQueue.enqueue(g_orderedRenderProducer, cmd);
 }
 
 static void EnqueueRenderCommands(const RenderCommand* commands, size_t count)
 {
-    if (!g_stageGuestBuffers)
-        g_renderQueue.enqueue_bulk(commands, count);
-    else
+    if (count == 0)
+        return;
+
+    if (!g_stageGuestBuffers && !g_batchRenderQueue)
     {
-        std::lock_guard lock(g_renderProducerMutex);
-        g_renderQueue.enqueue_bulk(g_orderedRenderProducer, commands, count);
+        g_renderQueue.enqueue_bulk(commands, count);
+        return;
     }
+
+    std::lock_guard lock(g_renderProducerMutex);
+    g_renderQueue.enqueue_bulk(g_orderedRenderProducer, commands, count);
+}
+
+struct PresentThreadRenderBatch
+{
+    static constexpr uint32_t CAPACITY = 64;
+    static constexpr uint32_t MAX_DRAW_TAIL = 20;
+    static constexpr uint32_t FLUSH_THRESHOLD = CAPACITY - MAX_DRAW_TAIL;
+
+    RenderCommand commands[CAPACITY];
+    uint32_t count = 0;
+
+    RenderCommand& enqueue()
+    {
+        assert(count < CAPACITY);
+        return commands[count++];
+    }
+
+    void flush()
+    {
+        if (count == 0)
+            return;
+
+        const uint32_t pending = std::exchange(count, 0);
+        EnqueueRenderCommands(commands, pending);
+    }
+};
+
+static PresentThreadRenderBatch g_presentThreadBatch;
+
+static inline bool CanBatchOnPresentThread() noexcept
+{
+    if (!g_batchRenderQueue || std::this_thread::get_id() != g_presentThreadId)
+        return false;
+
+    if (App::s_isLoading)
+    {
+        if (g_presentThreadBatch.count != 0)
+            g_presentThreadBatch.flush();
+        return false;
+    }
+
+    return true;
+}
+
+static void FlushPresentThreadRenderBatch()
+{
+    if (g_batchRenderQueue && std::this_thread::get_id() == g_presentThreadId)
+        g_presentThreadBatch.flush();
+}
+
+static bool EnqueueStateRenderCommand(const RenderCommand& cmd)
+{
+    if (CanBatchOnPresentThread())
+    {
+        g_presentThreadBatch.enqueue() = cmd;
+        if (g_presentThreadBatch.count >= PresentThreadRenderBatch::FLUSH_THRESHOLD)
+            g_presentThreadBatch.flush();
+        return true;
+    }
+
+    return EnqueueRenderCommand(cmd);
 }
 
 template<GuestRenderState TType>
@@ -2074,7 +2225,7 @@ static void SetRenderState(GuestDevice* device, uint32_t value)
     cmd.type = RenderCommandType::SetRenderState;
     cmd.setRenderState.type = TType;
     cmd.setRenderState.value = value;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void SetRenderStateUnimplemented(GuestDevice* device, uint32_t value)
@@ -3393,12 +3544,13 @@ struct DdsCopyBatch
 
 static DdsCopyBatch g_ddsCopyBatch;
 static uint64_t g_nextCopyBatchId = 0;
+static std::vector<std::unique_ptr<RenderBuffer>> g_retainedFaultedCopyBuffers;
 
 // Caller must hold g_copyMutex.
 static bool FlushDdsCopyBatchLocked()
 {
     if (!g_ddsCopyBatch.recording)
-        return true;
+        return !g_copyQueueFaulted.load(std::memory_order_relaxed);
 
     auto batch = std::exchange(g_ddsCopyBatch, {});
     if (batch.mappedMemory != nullptr)
@@ -3413,12 +3565,18 @@ static bool FlushDdsCopyBatchLocked()
         g_textureUploadDiagnostics.AddSubmission();
 #endif
 
+    if (!fenceCompleted)
+    {
+        LOGF_ERROR("DDS copy batch {} fence wait failed; retaining staging buffer and halting copy queue.", batch.batchId);
+        if (batch.upload.buffer != nullptr)
+            g_retainedFaultedCopyBuffers.push_back(std::move(batch.upload.buffer));
+        g_copyQueueFaulted.store(true, std::memory_order_release);
+        return false;
+    }
+
     g_completedCopyBatchId.store(batch.batchId, std::memory_order_release);
-
-    if (fenceCompleted)
-        RecycleDdsUploadBuffer(std::move(batch.upload));
-
-    return fenceCompleted;
+    RecycleDdsUploadBuffer(std::move(batch.upload));
+    return true;
 }
 
 void Video::FlushPendingUploads()
@@ -3431,13 +3589,20 @@ template<typename T>
 static bool ExecuteCopyCommandList(const T& function)
 {
     std::lock_guard lock(g_copyMutex);
-    FlushDdsCopyBatchLocked();
+    if (g_copyQueueFaulted.load(std::memory_order_relaxed) || !FlushDdsCopyBatchLocked())
+        return false;
 
     g_copyCommandList->begin();
     function();
     g_copyCommandList->end();
     g_copyQueue->executeCommandLists(g_copyCommandList.get(), g_copyCommandFence.get());
-    return g_copyQueue->waitForCommandFence(g_copyCommandFence.get());
+    const bool fenceCompleted = g_copyQueue->waitForCommandFence(g_copyCommandFence.get());
+    if (!fenceCompleted)
+    {
+        LOG_ERROR("Copy command list fence wait failed; halting copy queue.");
+        g_copyQueueFaulted.store(true, std::memory_order_release);
+    }
+    return fenceCompleted;
 }
 
 static constexpr uint32_t PITCH_ALIGNMENT = 0x100;
@@ -3713,6 +3878,9 @@ static void CheckSwapChain()
 
     if (!g_swapChainValid)
     {
+        const auto previousWidth = g_swapChain->getWidth();
+        const auto previousHeight = g_swapChain->getHeight();
+
 #ifdef __ANDROID__
         const uint64_t nowMs = SDL_GetTicks();
         if (nowMs < g_androidSwapchainRetryAfterMs)
@@ -3751,7 +3919,7 @@ static void CheckSwapChain()
         g_backBuffer->framebuffers.clear();
         PurgeSurfaceVariantFramebuffers();
         g_swapChainValid = g_swapChain->resize();
-        Video::s_needsResize = g_swapChainValid;
+        Video::s_needsResize |= g_swapChainValid && (g_swapChain->getWidth() != previousWidth || g_swapChain->getHeight() != previousHeight);
 
         while (g_renderSemaphores.size() < g_swapChain->getTextureCount())
             g_renderSemaphores.emplace_back(g_device->createCommandSemaphore());
@@ -4694,6 +4862,13 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
             !std::filesystem::exists(os::android::GetDataRoot() / "draw_state_batching.disabled", error);
         LOGF("Draw state batching {}.", g_batchDrawState ? "enabled" : "disabled by draw_state_batching.disabled");
 
+        g_fastBufferUploads = g_backend == Backend::VULKAN &&
+            !std::filesystem::exists(os::android::GetDataRoot() / "fast_buffer_uploads.disabled", error);
+        LOGF("Fast guest buffer uploads {}.", g_fastBufferUploads ? "enabled" : "disabled by fast_buffer_uploads.disabled");
+
+        g_batchRenderQueue = !std::filesystem::exists(os::android::GetDataRoot() / "render_queue_batching.disabled", error);
+        LOGF("Render command queue batching {}.", g_batchRenderQueue ? "enabled" : "disabled by render_queue_batching.disabled");
+
         g_batchTextureUploads = g_backend == Backend::VULKAN &&
             !std::filesystem::exists(os::android::GetDataRoot() / "texture_upload_batching.disabled", error);
         g_batchMultiTextureUploads = g_batchTextureUploads &&
@@ -5049,8 +5224,12 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
     g_backBuffer->textureHolder = g_device->createTexture(RenderTextureDesc::Texture2D(1, 1, 1, BACKBUFFER_FORMAT, RenderTextureFlag::RENDER_TARGET));
 
     LOG("Init: first swap chain check.");
+    g_presentThreadId = std::this_thread::get_id();
     Video::ComputeViewportDimensions();
     CheckSwapChain();
+
+    s_needsResize = false;
+
     BeginCommandList();
 
     RenderTextureBarrier blankTextureBarriers[TEXTURE_DESCRIPTOR_NULL_COUNT];
@@ -5068,6 +5247,7 @@ void Video::WaitForGPU()
 {
     g_waitForGPUCount++;
 
+    FlushPresentThreadRenderBatch();
     FlushPendingUploads();
 
     // Wait for all queued frames to finish.
@@ -5156,6 +5336,8 @@ static uint32_t CreateDevice(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4,
 
 static void DestructResource(GuestResource* resource)
 {
+    FlushPresentThreadRenderBatch();
+
     RenderCommand cmd;
     cmd.type = RenderCommandType::DestructResource;
     cmd.destructResource.resource = resource;
@@ -5213,6 +5395,8 @@ static void UnlockTextureRect(GuestTexture* texture)
 
     if (texture->mappedMemory == nullptr)
         return;
+
+    FlushPresentThreadRenderBatch();
 
     const RenderFormat format = GetTextureUploadFormat(*texture);
     const uint32_t byteCount = ComputeTexturePitch(texture->width, format) * ComputeTextureRows(texture->height, format);
@@ -5326,16 +5510,96 @@ static void* LockVertexBuffer(GuestBuffer* buffer, uint32_t, uint32_t, uint32_t 
 
 static std::atomic<uint32_t> g_bufferUploadCount = 0;
 
+struct StagedCpuBuffer
+{
+    std::unique_ptr<uint8_t[]> data;
+    uint32_t capacity = 0;
+};
+
+static constexpr uint32_t MAX_POOLED_STAGED_BUFFER_BYTES = 4 * 1024 * 1024;
+static constexpr size_t MAX_TOTAL_STAGED_POOL_BYTES = 16 * 1024 * 1024;
+static constexpr size_t MAX_POOLED_STAGED_BUFFERS = 32;
+static std::mutex g_stagedCpuBufferMutex;
+static std::vector<StagedCpuBuffer> g_stagedCpuBufferPool;
+static size_t g_stagedCpuPoolBytes = 0;
+
+static StagedCpuBuffer AcquireStagedCpuBuffer(uint32_t size)
+{
+    {
+        std::lock_guard lock(g_stagedCpuBufferMutex);
+        size_t bestIndex = g_stagedCpuBufferPool.size();
+        uint32_t bestCapacity = UINT32_MAX;
+        for (size_t i = 0; i < g_stagedCpuBufferPool.size(); ++i)
+        {
+            const uint32_t cap = g_stagedCpuBufferPool[i].capacity;
+            if (cap >= size && cap < bestCapacity)
+            {
+                bestCapacity = cap;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < g_stagedCpuBufferPool.size())
+        {
+            StagedCpuBuffer reused = std::move(g_stagedCpuBufferPool[bestIndex]);
+            g_stagedCpuPoolBytes -= reused.capacity;
+            if (bestIndex + 1 < g_stagedCpuBufferPool.size())
+                g_stagedCpuBufferPool[bestIndex] = std::move(g_stagedCpuBufferPool.back());
+            g_stagedCpuBufferPool.pop_back();
+            return reused;
+        }
+    }
+
+    const uint32_t allocCap = (size + 4095u) & ~4095u;
+    return { std::make_unique_for_overwrite<uint8_t[]>(allocCap), allocCap };
+}
+
+static void RecycleStagedCpuBuffer(StagedCpuBuffer buffer)
+{
+    if (buffer.data == nullptr || buffer.capacity == 0 || buffer.capacity > MAX_POOLED_STAGED_BUFFER_BYTES)
+        return;
+
+    std::lock_guard lock(g_stagedCpuBufferMutex);
+    if (g_stagedCpuBufferPool.size() < MAX_POOLED_STAGED_BUFFERS &&
+        g_stagedCpuPoolBytes + buffer.capacity <= MAX_TOTAL_STAGED_POOL_BYTES)
+    {
+        g_stagedCpuPoolBytes += buffer.capacity;
+        g_stagedCpuBufferPool.push_back(std::move(buffer));
+    }
+}
+
 template<typename T>
 static void UnlockBuffer(GuestBuffer* buffer)
 {
-    if (buffer->lockedReadOnly || buffer->dataSize == 0)
+    const uint32_t byteSize = buffer->dataSize;
+    if (buffer->lockedReadOnly || byteSize == 0)
         return;
+
+    FlushPresentThreadRenderBatch();
+
+    if (g_stageGuestBuffers && g_fastBufferUploads && byteSize <= UploadBuffer::SIZE)
+    {
+        StagedCpuBuffer stage = AcquireStagedCpuBuffer(byteSize);
+        ByteSwapCopy<T>(stage.data.get(), buffer->mappedMemory, byteSize);
+
+        RenderCommand cmd{};
+        cmd.type = RenderCommandType::UnlockBuffer;
+        cmd.unlockBuffer.buffer = buffer;
+        cmd.unlockBuffer.stagedData = stage.data.get();
+        cmd.unlockBuffer.stagedCapacity = stage.capacity;
+        cmd.unlockBuffer.stagedSize = byteSize;
+        if (EnqueueRenderCommand(cmd))
+            stage.data.release();
+        else
+            RecycleStagedCpuBuffer(std::move(stage));
+
+        g_bufferUploadCount++;
+        return;
+    }
 
     const bool direct = g_capabilities.gpuUploadHeap && !g_stageGuestBuffers;
     std::unique_ptr<RenderBuffer> upload;
     if (!direct)
-        upload = g_device->createBuffer(RenderBufferDesc::UploadBuffer(buffer->dataSize));
+        upload = g_device->createBuffer(RenderBufferDesc::UploadBuffer(byteSize));
 
     auto* target = direct ? buffer->buffer.get() : upload.get();
     auto* dst = target != nullptr ? static_cast<T*>(target->map()) : nullptr;
@@ -5345,23 +5609,32 @@ static void UnlockBuffer(GuestBuffer* buffer)
         return;
     }
 
-    auto* src = static_cast<const T*>(buffer->mappedMemory);
-    for (size_t i = 0; i < buffer->dataSize / sizeof(T); ++i)
-        dst[i] = ByteSwap(src[i]);
-    const size_t packedBytes = buffer->dataSize / sizeof(T) * sizeof(T);
-    if (packedBytes < buffer->dataSize)
+    if (g_fastBufferUploads)
     {
-        memcpy(reinterpret_cast<uint8_t*>(dst) + packedBytes,
-            reinterpret_cast<const uint8_t*>(src) + packedBytes, buffer->dataSize - packedBytes);
+        ByteSwapCopy<T>(dst, buffer->mappedMemory, byteSize);
+    }
+    else
+    {
+        auto* src = static_cast<const T*>(buffer->mappedMemory);
+        for (size_t i = 0; i < byteSize / sizeof(T); ++i)
+            dst[i] = ByteSwap(src[i]);
+        const size_t packedBytes = byteSize / sizeof(T) * sizeof(T);
+        if (packedBytes < byteSize)
+        {
+            memcpy(reinterpret_cast<uint8_t*>(dst) + packedBytes,
+                reinterpret_cast<const uint8_t*>(src) + packedBytes, byteSize - packedBytes);
+        }
     }
     target->unmap();
 
     if (g_stageGuestBuffers)
     {
-        RenderCommand cmd;
+        RenderCommand cmd{};
         cmd.type = RenderCommandType::UnlockBuffer;
         cmd.unlockBuffer.buffer = buffer;
         cmd.unlockBuffer.upload = upload.get();
+        cmd.unlockBuffer.stagedCapacity = 0;
+        cmd.unlockBuffer.stagedSize = 0;
         if (EnqueueRenderCommand(cmd))
             upload.release();
     }
@@ -5369,7 +5642,7 @@ static void UnlockBuffer(GuestBuffer* buffer)
     {
         ExecuteCopyCommandList([&]
         {
-            g_copyCommandList->copyBufferRegion(buffer->buffer->at(0), upload->at(0), buffer->dataSize);
+            g_copyCommandList->copyBufferRegion(buffer->buffer->at(0), upload->at(0), byteSize);
         });
     }
 
@@ -5379,10 +5652,23 @@ static void UnlockBuffer(GuestBuffer* buffer)
 static void ProcUnlockBuffer(const RenderCommand& cmd)
 {
     const auto& args = cmd.unlockBuffer;
-    std::unique_ptr<RenderBuffer> upload(args.upload);
     auto& buffer = *args.buffer;
     auto& commandList = g_commandLists[g_frame];
 
+    if (args.stagedSize != 0)
+    {
+        StagedCpuBuffer stage{ std::unique_ptr<uint8_t[]>(args.stagedData), args.stagedCapacity };
+        const UploadAllocation allocation = g_uploadAllocators[g_frame].allocate(args.stagedSize, 16);
+        memcpy(allocation.memory, stage.data.get(), args.stagedSize);
+        RecycleStagedCpuBuffer(std::move(stage));
+
+        commandList->barriers(RenderBarrierStage::COPY, RenderBufferBarrier(buffer.buffer.get(), RenderBufferAccess::WRITE));
+        commandList->copyBufferRegion(buffer.buffer->at(0), allocation.buffer->at(allocation.offset), args.stagedSize);
+        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderBufferBarrier(buffer.buffer.get(), RenderBufferAccess::READ));
+        return;
+    }
+
+    std::unique_ptr<RenderBuffer> upload(args.upload);
     commandList->barriers(RenderBarrierStage::COPY, RenderBufferBarrier(buffer.buffer.get(), RenderBufferAccess::WRITE));
     commandList->copyBufferRegion(buffer.buffer->at(0), upload->at(0), buffer.dataSize);
     commandList->barriers(RenderBarrierStage::GRAPHICS, RenderBufferBarrier(buffer.buffer.get(), RenderBufferAccess::READ));
@@ -6375,6 +6661,8 @@ void Video::Present()
     double perfRenderWait = 0.0, perfPresent = 0.0, perfFence = 0.0, perfPacing = 0.0;
     int64_t hintFenceNs = 0;
 #endif
+    FlushPresentThreadRenderBatch();
+
     g_readyForCommands = false;
 
     RenderCommand cmd;
@@ -6492,11 +6780,10 @@ void Video::Present()
     g_triangleFanIndexData.reset();
     g_quadIndexData.reset();
 
-    if (s_needsResize || g_resizePending)
-    {
-        Resize(s_viewportWidth, s_viewportHeight);
-        s_needsResize = false;
-    }
+    // Defer resize during loading screens so Resize() on SDLThread cannot race
+    // with loading-thread resource or Lua script state.
+    if ((s_needsResize || g_resizePending) && !App::s_isLoading)
+        s_needsResize = !Resize(s_viewportWidth, s_viewportHeight);
 
 #ifdef __ANDROID__
     // Acquiring the next image waits for the display when the swap chain is full.
@@ -6506,6 +6793,8 @@ void Video::Present()
 #ifdef __ANDROID__
     g_hintDisplayWaitNs += HintNowNs() - acquireStart;
 #endif
+
+    FlushPresentThreadRenderBatch();
 
     cmd.type = RenderCommandType::BeginCommandList;
     EnqueueRenderCommand(cmd);
@@ -6615,7 +6904,77 @@ bool Video::IsResizePending()
     return s_needsResize || g_resizePending;
 }
 
-void Video::Resize(uint32_t width, uint32_t height)
+static bool UseCsmTargetCache()
+{
+#ifdef __ANDROID__
+    static const bool s_enabled = []()
+    {
+        std::error_code error;
+        const bool disabled = std::filesystem::exists(os::android::GetDataRoot() / "csm_target_cache.disabled", error);
+        LOGF("CSM shadow target cache {}.", disabled ? "disabled by csm_target_cache.disabled" : "enabled");
+        return !disabled;
+    }();
+    return s_enabled;
+#else
+    return true;
+#endif
+}
+
+static xxHashMap<std::pair<RenderTargetType, Sonicteam::SoX::RefSharedPointer<Sonicteam::SoX::Graphics::Texture>>> g_renderTargetCache{};
+
+static void CacheRenderTarget(std::string_view name, RenderTargetType type, Sonicteam::SoX::RefSharedPointer<Sonicteam::SoX::Graphics::Texture> spRenderTarget)
+{
+    g_renderTargetCache[HashStr(name)] = std::make_pair(type, std::move(spRenderTarget));
+}
+
+bool Video::RestoreCachedRenderTarget(std::string_view name, const RenderTargetType type)
+{
+    const auto pApp = App::s_pApp;
+
+    if (!pApp)
+        return false;
+
+    const auto pDoc = pApp->m_pDoc.get();
+
+    if (!pDoc)
+        return false;
+
+    const auto pRenderTargetContainer = pDoc->m_pRenderTargetContainer.get();
+
+    if (!pRenderTargetContainer)
+        return false;
+
+    const auto restoreRenderTarget = [&](auto& in_rRenderTargets) -> bool
+    {
+        const auto pRenderTarget = FindHash(g_renderTargetCache, HashStr(name));
+
+        if (!pRenderTarget || !pRenderTarget->second)
+            return false;
+
+        in_rRenderTargets.insert(std::make_pair(stdx::string(std::string(name).c_str()), pRenderTarget->second));
+
+        // This is now owned by RenderTargetContainer.
+        pRenderTarget->second.reset();
+
+        return true;
+    };
+
+    switch (type)
+    {
+        case RenderTargetType::FrameBuffer:
+            return restoreRenderTarget(pRenderTargetContainer->m_mspFrameBuffer);
+
+        case RenderTargetType::PostEffect:
+            return restoreRenderTarget(pRenderTargetContainer->m_mspPostEffect);
+
+        case RenderTargetType::PostEffectAfter:
+            return restoreRenderTarget(pRenderTargetContainer->m_mspPostEffectAfter);
+    }
+
+    return false;
+}
+
+bool Video::Resize(uint32_t width, uint32_t height)
 {
     // Cleared at the end once the game's buffers were actually recreated.
     g_resizePending = true;
@@ -6623,20 +6982,20 @@ void Video::Resize(uint32_t width, uint32_t height)
     const auto pApp = App::s_pApp;
 
     if (!pApp)
-        return;
+        return false;
 
     const auto pDoc = pApp->m_pDoc.get();
     const auto pResourceManager = Sonicteam::SoX::ResourceManager::GetInstance();
     const auto pTextureMgr = Sonicteam::SoX::Graphics::TextureMgr::GetInstance();
 
     if (!pDoc || !pResourceManager || !pTextureMgr)
-        return;
+        return false;
 
     const auto pRenderTargetContainer = pDoc->m_pRenderTargetContainer.get();
     const auto pMyGraphicsDevice = pDoc->m_pMyGraphicsDevice.get();
 
     if (!pRenderTargetContainer || !pMyGraphicsDevice)
-        return;
+        return false;
 
     // The back buffer and HUD use the output viewport. ResolutionScale only shrinks the
     // scene the game composites into it with its "Rasterize" pass.
@@ -6649,7 +7008,7 @@ void Video::Resize(uint32_t width, uint32_t height)
     if (!width || !height)
     {
         LOGN_ERROR("Attempting to resize buffers to 0x0.");
-        return;
+        return false;
     }
 
     struct BufferInfo
@@ -6795,10 +7154,41 @@ void Video::Resize(uint32_t width, uint32_t height)
         GuestToHostFunction<void>(sub_82592E98, rTexture.second->m_aspSurfaces[0].get(), pNewSurface, rBufferInfo.Width, rBufferInfo.Height);
     }
 
-    // Clear post-process buffers.
+    // Clear post-process buffers, preserving the shadow map array if dimensions did not change.
     pRenderTargetContainer->m_mspDepthStencil_256.clear();
-    pRenderTargetContainer->m_mspPostEffect.clear();
     pRenderTargetContainer->m_mspPostEffectAfter.clear();
+
+    if (UseCsmTargetCache())
+    {
+        const uint32_t expectedCsmSize = ComputeShadowMapSize(1024);
+
+        for (auto& rEntry : pRenderTargetContainer->m_mspPostEffect)
+        {
+            if (rEntry.first != "csm")
+                continue;
+
+            // Cache shadow map if it doesn't need resizing.
+            // Recreating the shadow map buffers takes the most amount of time on resize.
+            if (rEntry.second && expectedCsmSize > 0 &&
+                rEntry.second->m_Width == expectedCsmSize &&
+                rEntry.second->m_Height == expectedCsmSize)
+            {
+                CacheRenderTarget("csm", RenderTargetType::PostEffect, rEntry.second);
+                s_needsShadowMapResize = false;
+            }
+            else
+            {
+                s_needsShadowMapResize = true;
+            }
+            break;
+        }
+    }
+    else
+    {
+        s_needsShadowMapResize = true;
+    }
+
+    pRenderTargetContainer->m_mspPostEffect.clear();
 
     Sonicteam::HUDRaderMap* pHUDRaderMap{};
 
@@ -6829,6 +7219,10 @@ void Video::Resize(uint32_t width, uint32_t height)
     // Reload current render script.
     GuestToHostFunction<void>(sub_8260DF88, pDoc, Sonicteam::Globals::ms_pCurrentRenderScript, 1);
 
+    // Allow shadow maps to be created by the next render script and drop any unconsumed cache entry.
+    s_needsShadowMapResize = true;
+    g_renderTargetCache.clear();
+
     // Drop cached render processes, no longer needed after reloading render script.
     g_renderProcessCache.clear();
 
@@ -6857,6 +7251,8 @@ void Video::Resize(uint32_t width, uint32_t height)
     g_resizePending = false;
     LOGFN("Resized buffers: back buffer {}x{}, scene {}x{} (resolution scale {}).",
         backBufferWidth, backBufferHeight, width, height, Config::ResolutionScale.Value);
+
+    return true;
 }
 
 void Video::StartPipelinePrecompilation()
@@ -7174,12 +7570,33 @@ static GuestSurface* GetBackBuffer()
     return g_backBuffer;
 }
 
-static GuestSurface* GetDepthStencil() 
+static GuestSurface* GetDepthStencil()
 {
-    if (g_depthStencil)
-        g_depthStencil->AddRef();
+    // The guest can query a depth surface immediately after binding it.
+    // Read it on the render thread after any pending state changes.
+    FlushPresentThreadRenderBatch();
 
-    return g_depthStencil;
+    DepthStencilQuery query;
+    RenderCommand cmd{};
+    cmd.type = RenderCommandType::GetDepthStencil;
+    cmd.getDepthStencil = &query;
+    if (!EnqueueRenderCommand(cmd))
+        return nullptr;
+
+    std::unique_lock lock(query.mutex);
+    query.ready.wait(lock, [&query] { return query.complete; });
+    return query.surface;
+}
+
+static void ProcGetDepthStencil(const RenderCommand& cmd)
+{
+    auto& query = *cmd.getDepthStencil;
+    std::lock_guard lock(query.mutex);
+    query.surface = g_depthStencil;
+    if (query.surface != nullptr)
+        query.surface->AddRef();
+    query.complete = true;
+    query.ready.notify_one();
 }
 
 std::pair<uint32_t, uint32_t> Video::GetOutputSize()
@@ -7605,7 +8022,7 @@ static void StretchRect(uint32_t flags, GuestTexture* texture, uint32_t destSlic
     cmd.stretchRect.texture = texture;
     cmd.stretchRect.destSliceOrFace = destSliceOrFace;
     cmd.stretchRect.guestReturnAddress = guestReturnAddress;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void SetTextureInRenderThread(uint32_t index, GuestTexture* texture);
@@ -7715,7 +8132,7 @@ static void SetDefaultViewport(GuestDevice* device, GuestSurface* surface)
         cmd.setViewport.height = float(surface->height);
         cmd.setViewport.minDepth = 0.0f;
         cmd.setViewport.maxDepth = 1.0f;
-        EnqueueRenderCommand(cmd);
+        EnqueueStateRenderCommand(cmd);
 
         device->viewport.x = 0.0f;
         device->viewport.y = 0.0f;
@@ -7733,7 +8150,7 @@ static void SetRenderTarget(GuestDevice* device, uint32_t index, GuestSurface* r
         RenderCommand cmd;
         cmd.type = RenderCommandType::SetRenderTarget;
         cmd.setRenderTarget.renderTarget = renderTarget;
-        EnqueueRenderCommand(cmd);
+        EnqueueStateRenderCommand(cmd);
 
         SetDefaultViewport(device, renderTarget);
     }
@@ -7761,7 +8178,7 @@ static void SetDepthStencilSurface(GuestDevice* device, GuestSurface* depthStenc
     cmd.type = RenderCommandType::SetDepthStencilSurface;
     cmd.setDepthStencilSurface.depthStencil = depthStencil;
     cmd.setDepthStencilSurface.plannedDestination = plannedDestination;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 
     SetDefaultViewport(device, depthStencil);
 }
@@ -8287,7 +8704,7 @@ static void Clear(GuestDevice* device, uint32_t flags, uint32_t, be<float>* colo
     cmd.clear.color[3] = color[3];
     cmd.clear.z = float(z);
     cmd.clear.stencil = stencil;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static bool SharesStorage(const GuestSurface* lhs, const GuestSurface* rhs)
@@ -8472,7 +8889,7 @@ static void SetViewport(GuestDevice* device, GuestViewport* viewport)
     cmd.setViewport.height = viewport->height;
     cmd.setViewport.minDepth = viewport->minZ;
     cmd.setViewport.maxDepth = viewport->maxZ;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 
     device->viewport.x = float(viewport->x);
     device->viewport.y = float(viewport->y);
@@ -8518,7 +8935,7 @@ static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* textur
     cmd.type = RenderCommandType::SetTexture;
     cmd.setTexture.index = index;
     cmd.setTexture.texture = texture;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void UpdateGuestSampler(uint32_t slot)
@@ -8650,7 +9067,7 @@ static void SetScissorRect(GuestDevice* device, GuestRect* rect)
     cmd.setScissorRect.left = rect->left;
     cmd.setScissorRect.bottom = rect->bottom;
     cmd.setScissorRect.right = rect->right;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetScissorRect(const RenderCommand& cmd)
@@ -9461,7 +9878,8 @@ static ShaderConstantRange GetDirtyShaderConstantRange(uint64_t flags)
     return { firstGroup * 16, (endGroup - firstGroup) * 64 };
 }
 
-static void EnqueueSamplerState(const GuestDevice* device, LocalRenderCommandQueue& queue, uint32_t index)
+template<typename TQueue>
+static void EnqueueSamplerState(const GuestDevice* device, TQueue& queue, uint32_t index)
 {
     auto& cmd = queue.enqueue();
     cmd.type = RenderCommandType::SetSamplerState;
@@ -9471,7 +9889,8 @@ static void EnqueueSamplerState(const GuestDevice* device, LocalRenderCommandQue
     cmd.setSamplerState.data5 = device->samplerStates[index].data[5];
 }
 
-static void FlushRenderStateForMainThread(GuestDevice* device, LocalRenderCommandQueue& queue)
+template<typename TQueue>
+static void FlushRenderStateForMainThread(GuestDevice* device, TQueue& queue)
 {
     constexpr size_t BOOL_MASK = 0x2ull;
     if ((device->dirtyFlags[3].get() & BOOL_MASK) != 0)
@@ -9933,6 +10352,20 @@ static void SetPrimitiveType(uint32_t primitiveType)
 
 static void DrawPrimitive(GuestDevice* device, uint32_t primitiveType, uint32_t startVertex, uint32_t primitiveCount) 
 {
+    if (CanBatchOnPresentThread())
+    {
+        FlushRenderStateForMainThread(device, g_presentThreadBatch);
+
+        auto& cmd = g_presentThreadBatch.enqueue();
+        cmd.type = RenderCommandType::DrawPrimitive;
+        cmd.drawPrimitive.primitiveType = primitiveType;
+        cmd.drawPrimitive.startVertex = startVertex;
+        cmd.drawPrimitive.primitiveCount = primitiveCount;
+
+        g_presentThreadBatch.flush();
+        return;
+    }
+
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -9964,6 +10397,21 @@ static void ProcDrawPrimitive(const RenderCommand& cmd)
 
 static void DrawIndexedPrimitive(GuestDevice* device, uint32_t primitiveType, int32_t baseVertexIndex, uint32_t startIndex, uint32_t primCount)
 {
+    if (CanBatchOnPresentThread())
+    {
+        FlushRenderStateForMainThread(device, g_presentThreadBatch);
+
+        auto& cmd = g_presentThreadBatch.enqueue();
+        cmd.type = RenderCommandType::DrawIndexedPrimitive;
+        cmd.drawIndexedPrimitive.primitiveType = primitiveType;
+        cmd.drawIndexedPrimitive.baseVertexIndex = baseVertexIndex;
+        cmd.drawIndexedPrimitive.startIndex = startIndex;
+        cmd.drawIndexedPrimitive.primCount = primCount;
+
+        g_presentThreadBatch.flush();
+        return;
+    }
+
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -9994,6 +10442,22 @@ static void ProcDrawIndexedPrimitive(const RenderCommand& cmd)
 
 static void DrawPrimitiveUP(GuestDevice* device, uint32_t primitiveType, uint32_t primitiveCount, void* vertexStreamZeroData, uint32_t vertexStreamZeroStride)
 {
+    if (CanBatchOnPresentThread())
+    {
+        FlushRenderStateForMainThread(device, g_presentThreadBatch);
+
+        auto& cmd = g_presentThreadBatch.enqueue();
+        cmd.type = RenderCommandType::DrawPrimitiveUP;
+        cmd.drawPrimitiveUP.primitiveType = primitiveType;
+        cmd.drawPrimitiveUP.primitiveCount = primitiveCount;
+        cmd.drawPrimitiveUP.vertexStreamZeroData = g_intermediaryUploadAllocator.allocate(vertexStreamZeroData, primitiveCount * vertexStreamZeroStride);
+        cmd.drawPrimitiveUP.vertexStreamZeroSize = primitiveCount * vertexStreamZeroStride;
+        cmd.drawPrimitiveUP.vertexStreamZeroStride = vertexStreamZeroStride;
+
+        g_presentThreadBatch.flush();
+        return;
+    }
+
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -10372,7 +10836,7 @@ static void SetVertexDeclaration(GuestDevice* device, GuestVertexDeclaration* ve
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetVertexDeclaration;
     cmd.setVertexDeclaration.vertexDeclaration = vertexDeclaration;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 
     device->vertexDeclaration = g_memory.MapVirtual(vertexDeclaration);
 }
@@ -10463,7 +10927,7 @@ static void SetVertexShader(GuestDevice* device, GuestShader* shader)
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetVertexShader;
     cmd.setVertexShader.shader = shader;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetVertexShader(const RenderCommand& cmd)
@@ -10480,7 +10944,7 @@ static void SetStreamSource(GuestDevice* device, uint32_t index, GuestBuffer* bu
     cmd.setStreamSource.buffer = buffer;
     cmd.setStreamSource.offset = offset;
     cmd.setStreamSource.stride = stride;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetStreamSource(const RenderCommand& cmd)
@@ -10507,7 +10971,7 @@ static void SetIndices(GuestDevice* device, GuestBuffer* buffer)
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetIndices;
     cmd.setIndices.buffer = buffer;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetIndices(const RenderCommand& cmd)
@@ -10529,7 +10993,7 @@ static void SetPixelShader(GuestDevice* device, GuestShader* shader)
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetPixelShader;
     cmd.setPixelShader.shader = shader;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetPixelShader(const RenderCommand& cmd)
@@ -10546,7 +11010,7 @@ static void BeginConditionalSurvey(GuestDevice* device, uint32_t index)
     cmd.type = RenderCommandType::SetConditionalSurvey;
     cmd.setConditionalSurvey.enabled = true;
     cmd.setConditionalSurvey.index = index;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void EndConditionalSurvey(GuestDevice* device)
@@ -10555,7 +11019,7 @@ static void EndConditionalSurvey(GuestDevice* device)
     cmd.type = RenderCommandType::SetConditionalSurvey;
     cmd.setConditionalSurvey.enabled = false;
     cmd.setConditionalSurvey.index = 0;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetConditionalSurvey(const RenderCommand& cmd)
@@ -10599,7 +11063,7 @@ static void BeginConditionalRendering(GuestDevice* device, uint32_t index)
     cmd.type = RenderCommandType::SetConditionalRendering;
     cmd.setConditionalRendering.enabled = true;
     cmd.setConditionalRendering.index = index;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void EndConditionalRendering(GuestDevice* device)
@@ -10608,7 +11072,7 @@ static void EndConditionalRendering(GuestDevice* device)
     cmd.type = RenderCommandType::SetConditionalRendering;
     cmd.setConditionalRendering.enabled = false;
     cmd.setConditionalRendering.index = 0;
-    EnqueueRenderCommand(cmd);
+    EnqueueStateRenderCommand(cmd);
 }
 
 static void ProcSetConditionalRendering(const RenderCommand& cmd)
@@ -10661,6 +11125,7 @@ static std::thread g_renderThread([]
             case RenderCommandType::StretchRect:                       ProcStretchRect(cmd); break;
             case RenderCommandType::SetRenderTarget:                   ProcSetRenderTarget(cmd); break;
             case RenderCommandType::SetDepthStencilSurface:            ProcSetDepthStencilSurface(cmd); break;
+            case RenderCommandType::GetDepthStencil:                   ProcGetDepthStencil(cmd); break;
             case RenderCommandType::ExecutePendingStretchRectCommands: ProcExecutePendingStretchRectCommands(cmd); break;
             case RenderCommandType::Clear:                             ProcClear(cmd); break;
             case RenderCommandType::SetViewport:                       ProcSetViewport(cmd); break;
@@ -11398,7 +11863,7 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                 if (useTextureCache)
                 {
                     textureCacheKey = os::android::texture_cache::MakeKey(data, dataSize, uint32_t(desc.format), curDstOffset);
-                    fromTextureCache = os::android::texture_cache::Read(textureCacheKey, s_transcoded.data(), curDstOffset);
+                    fromTextureCache = os::android::texture_cache::Read(textureCacheKey, s_transcoded.data(), curDstOffset, true);
                     if (!fromTextureCache)
                         std::fill(s_transcoded.begin(), s_transcoded.end(), 0);
                 }
@@ -11462,12 +11927,15 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
 #endif
 
             std::lock_guard lock(g_copyMutex);
+            if (g_copyQueueFaulted.load(std::memory_order_relaxed))
+                return false;
 
             uint32_t baseOffset = (g_ddsCopyBatch.usedBytes + PLACEMENT_ALIGNMENT - 1) & ~(PLACEMENT_ALIGNMENT - 1);
             if (g_ddsCopyBatch.recording &&
                 (baseOffset + curDstOffset > g_ddsCopyBatch.upload.capacity || g_ddsCopyBatch.texturesInBatch >= MAX_TEXTURES_PER_DDS_BATCH))
             {
-                FlushDdsCopyBatchLocked();
+                if (!FlushDdsCopyBatchLocked())
+                    return false;
                 baseOffset = 0;
             }
 
@@ -11665,18 +12133,25 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                 }
             });
 
-        if (copyCompleted)
+        if (!copyCompleted)
         {
-#ifdef __ANDROID__
-            if (g_profileTextureUploads)
+            if (upload.buffer != nullptr)
             {
-                g_textureUploadDiagnostics.Add(upload.reused, slices.size(), batchCopies);
-                g_textureUploadDiagnostics.AddSubmission();
+                std::lock_guard lock(g_copyMutex);
+                g_retainedFaultedCopyBuffers.push_back(std::move(upload.buffer));
             }
-#endif
-            // The synchronous upload fence has released both the image and its staging buffer.
-            RecycleDdsUploadBuffer(std::move(upload));
+            return false;
         }
+
+#ifdef __ANDROID__
+        if (g_profileTextureUploads)
+        {
+            g_textureUploadDiagnostics.Add(upload.reused, slices.size(), batchCopies);
+            g_textureUploadDiagnostics.AddSubmission();
+        }
+#endif
+        // The synchronous upload fence has released both the image and its staging buffer.
+        RecycleDdsUploadBuffer(std::move(upload));
 
         return true;
     }
@@ -11725,7 +12200,7 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
 
             stbi_image_free(stbImage);
 
-            ExecuteCopyCommandList([&]
+            const bool copyCompleted = ExecuteCopyCommandList([&]
                 {
                     g_copyCommandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(texture.texture, RenderTextureLayout::COPY_DEST));
 
@@ -11733,6 +12208,16 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                         RenderTextureCopyLocation::Subresource(texture.texture, 0),
                         RenderTextureCopyLocation::PlacedFootprint(uploadBuffer.get(), RenderFormat::R8G8B8A8_UNORM, width, height, 1, rowPitch / 4, 0));
                 });
+
+            if (!copyCompleted)
+            {
+                if (uploadBuffer != nullptr)
+                {
+                    std::lock_guard lock(g_copyMutex);
+                    g_retainedFaultedCopyBuffers.push_back(std::move(uploadBuffer));
+                }
+                return false;
+            }
 
             return true;
         }

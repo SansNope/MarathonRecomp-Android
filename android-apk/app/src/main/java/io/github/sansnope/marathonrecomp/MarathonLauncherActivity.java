@@ -140,6 +140,7 @@ public final class MarathonLauncherActivity extends Activity {
     private CompoundButton performanceHintSwitch;
     private CompoundButton renderPassSwitch;
     private CompoundButton strongestCoresSwitch;
+    private CompoundButton bigCriticalCoresSwitch;
     private CompoundButton tripleBufferingSwitch;
     private CompoundButton textureCacheSwitch;
     private CompoundButton preciseLimiterSwitch;
@@ -414,6 +415,7 @@ public final class MarathonLauncherActivity extends Activity {
         performanceHintSwitch = switchRow(section, R.string.launcher_performance_hint);
         renderPassSwitch = switchRow(section, R.string.launcher_render_pass_optimizations);
         strongestCoresSwitch = switchRow(section, R.string.launcher_main_strongest_cores);
+        bigCriticalCoresSwitch = switchRow(section, R.string.launcher_big_critical_cores);
         tripleBufferingSwitch = switchRow(section, R.string.launcher_triple_buffering);
         textureCacheSwitch = switchRow(section, R.string.launcher_texture_cache);
         preciseLimiterSwitch = switchRow(section, R.string.launcher_precise_limiter);
@@ -425,6 +427,7 @@ public final class MarathonLauncherActivity extends Activity {
         recommend(performanceHintSwitch, true);
         recommend(renderPassSwitch, true);
         recommend(strongestCoresSwitch, false);
+        recommend(bigCriticalCoresSwitch, false);
         recommend(tripleBufferingSwitch, false);
         recommend(textureCacheSwitch, true);
         recommend(preciseLimiterSwitch, false);
@@ -1124,6 +1127,8 @@ public final class MarathonLauncherActivity extends Activity {
     private static final String MARKER_NO_RENDER_PASS_OPTIMIZATIONS = "render_pass_optimizations.disabled";
     // Experiment, off by default: the guest main thread only on the strongest cluster.
     private static final String MARKER_MAIN_STRONGEST = "thread_affinity_main_strongest.enabled";
+    // Experiment, off by default: main and render threads on fast cores when < 3 non-little cores exist (2+6 SoCs).
+    private static final String MARKER_BIG_CRITICAL_CORES = "thread_affinity_big_critical.enabled";
     // Experiment, off by default: three swap chain images instead of the two Auto picks without presentWait.
     private static final String MARKER_TRIPLE_BUFFERING = "triple_buffering.enabled";
     // On unless disabled: disk cache of BC->ETC2 transcoded textures, used only without BC support.
@@ -1166,6 +1171,7 @@ public final class MarathonLauncherActivity extends Activity {
         performanceHintSwitch.setChecked(!new File(root, MARKER_NO_PERFORMANCE_HINT).isFile());
         renderPassSwitch.setChecked(!new File(root, MARKER_NO_RENDER_PASS_OPTIMIZATIONS).isFile());
         strongestCoresSwitch.setChecked(new File(root, MARKER_MAIN_STRONGEST).isFile());
+        bigCriticalCoresSwitch.setChecked(new File(root, MARKER_BIG_CRITICAL_CORES).isFile());
         tripleBufferingSwitch.setChecked(new File(root, MARKER_TRIPLE_BUFFERING).isFile());
         textureCacheSwitch.setChecked(!new File(root, MARKER_NO_TEXTURE_CACHE).isFile());
         preciseLimiterSwitch.setChecked(new File(root, MARKER_PRECISE_LIMITER).isFile());
@@ -1189,6 +1195,7 @@ public final class MarathonLauncherActivity extends Activity {
         setMarker(new File(root, MARKER_NO_PERFORMANCE_HINT), !performanceHintSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_NO_RENDER_PASS_OPTIMIZATIONS), !renderPassSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_MAIN_STRONGEST), strongestCoresSwitch.isChecked(), "");
+        setMarker(new File(root, MARKER_BIG_CRITICAL_CORES), bigCriticalCoresSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_TRIPLE_BUFFERING), tripleBufferingSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_NO_TEXTURE_CACHE), !textureCacheSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_PRECISE_LIMITER), preciseLimiterSwitch.isChecked(), "");

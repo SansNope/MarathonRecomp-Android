@@ -42,6 +42,7 @@
     <string name="launcher_performance_hint">Подсказки производительности Android (ADPF)</string>
     <string name="launcher_render_pass_optimizations">Оптимизированные проходы рендера (Vulkan)</string>
     <string name="launcher_main_strongest_cores">Главный игровой поток только на самых сильных ядрах (эксперимент)</string>
+    <string name="launcher_big_critical_cores">Главный поток и рендер на быстрых ядрах для чипов 2+6 (эксперимент)</string>
     <string name="launcher_triple_buffering">Тройная буферизация (эксперимент)</string>
     <string name="launcher_texture_cache">Кэш перекодированных текстур (только GPU без BC, напр. Mali; до 1 ГБ)</string>
     <string name="launcher_precise_limiter">Точный лимитер кадров (эксперимент)</string>

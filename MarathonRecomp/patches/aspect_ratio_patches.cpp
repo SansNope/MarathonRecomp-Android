@@ -11,6 +11,11 @@
 #include <ui/options_menu.h>
 #include <user/config.h>
 #include <app.h>
+#include <atomic>
+#ifdef __ANDROID__
+#include <os/android/storage_android.h>
+#include <os/logger.h>
+#endif
 
 // #define CORNER_DEBUG
 
@@ -19,6 +24,24 @@ constexpr float CHEVRON_OUTRO_DURATION = 2.01666666666667f;
 
 static Mutex g_pathMutex;
 static std::map<const void*, XXH64_hash_t> g_paths{};
+static ankerl::unordered_dense::map<uint32_t, CsdModifier> g_resolvedCsdModifiers{};
+static std::atomic<uint32_t> g_resolvedCsdCount{ 0 };
+
+static bool UseFastCsdLookup()
+{
+#ifdef __ANDROID__
+    static const bool s_enabled = []()
+    {
+        std::error_code error;
+        const bool disabled = std::filesystem::exists(os::android::GetDataRoot() / "fast_csd_lookup.disabled", error);
+        LOGF("Fast CSD modifier lookup {}.", disabled ? "disabled by fast_csd_lookup.disabled" : "enabled");
+        return !disabled;
+    }();
+    return s_enabled;
+#else
+    return true;
+#endif
+}
 
 static std::optional<CsdModifier> g_sceneModifier{};
 static std::optional<CsdModifier> g_castNodeModifier{};
@@ -176,8 +199,22 @@ void AspectRatioPatches::ComputeOffsets()
 
 void EmplacePath(const void* key, const std::string_view& value)
 {
+    const XXH64_hash_t hash = HashStr(value);
+    if (UseFastCsdLookup())
+    {
+        auto modIt = g_csdModifiers.find(hash);
+        if (modIt == g_csdModifiers.end())
+            return;
+
+        const uint32_t guestAddr = g_memory.MapVirtual(key);
+        std::lock_guard lock(g_pathMutex);
+        g_resolvedCsdModifiers[guestAddr] = modIt->second;
+        g_resolvedCsdCount.store(uint32_t(g_resolvedCsdModifiers.size()), std::memory_order_release);
+        return;
+    }
+
     std::lock_guard lock(g_pathMutex);
-    g_paths.emplace(key, HashStr(value));
+    g_paths.emplace(key, hash);
 }
 
 void TraverseCast(Chao::CSD::Scene* scene, uint32_t castNodeIndex, Chao::CSD::CastNode* castNode, uint32_t castIndex, const std::string& parentPath)
@@ -275,19 +312,23 @@ PPC_FUNC(sub_82617570)
         "_Italian"
     };
 
-    auto pSuffix = s_languages[(int)Config::Language.Value];
+    const size_t languageIndex = static_cast<size_t>(Config::Language.Value);
+    const char* pSuffix = languageIndex < std::size(s_languages) ? s_languages[languageIndex] : nullptr;
 
-    auto nameLen = strlen(pName);
-    auto suffixLen = strlen(pSuffix);
-
-    // Truncate language names to redirect CSD modifiers.
-    if (suffixLen < nameLen)
+    if (pSuffix != nullptr)
     {
-        if (strcmpIgnoreCase(pName + nameLen - suffixLen, pSuffix))
-        {
-            pName[nameLen - suffixLen] = '\0';
+        auto nameLen = strlen(pName);
+        auto suffixLen = strlen(pSuffix);
 
-            LOGFN_UTILITY("CSD modifier(s) redirected: {}", pName);
+        // Truncate language names to redirect CSD modifiers.
+        if (suffixLen < nameLen)
+        {
+            if (strcmpIgnoreCase(pName + nameLen - suffixLen, pSuffix))
+            {
+                pName[nameLen - suffixLen] = '\0';
+
+                LOGFN_UTILITY("CSD modifier(s) redirected: {}", pName);
+            }
         }
     }
 
@@ -304,11 +345,23 @@ PPC_FUNC(sub_82656650)
     
         std::lock_guard lock(g_pathMutex);
         const uint8_t* key = base + ctx.r4.u32;
-    
-        auto lower = g_paths.lower_bound(key);
-        auto upper = g_paths.lower_bound(key + fileSize);
-    
-        g_paths.erase(lower, upper);
+
+        if (UseFastCsdLookup())
+        {
+            const uint32_t startAddr = ctx.r4.u32;
+            std::erase_if(g_resolvedCsdModifiers, [startAddr, fileSize](const auto& item)
+            {
+                return (item.first - startAddr) < fileSize;
+            });
+            g_resolvedCsdCount.store(uint32_t(g_resolvedCsdModifiers.size()), std::memory_order_release);
+        }
+        else
+        {
+            auto lower = g_paths.lower_bound(key);
+            auto upper = g_paths.lower_bound(key + fileSize);
+
+            g_paths.erase(lower, upper);
+        }
 
         LOGFN_UTILITY("CSD freed: 0x{:08X}", (uint64_t)key);
     }
@@ -2288,6 +2341,19 @@ const xxHashMap<CsdModifier> g_csdModifiers =
 
 std::optional<CsdModifier> FindCsdModifier(uint32_t data)
 {
+    if (UseFastCsdLookup())
+    {
+        if (data == 0 || g_resolvedCsdCount.load(std::memory_order_acquire) == 0)
+            return {};
+
+        std::lock_guard lock(g_pathMutex);
+        auto it = g_resolvedCsdModifiers.find(data);
+        if (it != g_resolvedCsdModifiers.end())
+            return it->second;
+
+        return {};
+    }
+
     XXH64_hash_t path;
     {
         std::lock_guard lock(g_pathMutex);

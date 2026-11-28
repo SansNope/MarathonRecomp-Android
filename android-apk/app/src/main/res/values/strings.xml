@@ -45,6 +45,7 @@
     <string name="launcher_performance_hint">Android performance hints (ADPF)</string>
     <string name="launcher_render_pass_optimizations">Optimized render passes (Vulkan)</string>
     <string name="launcher_main_strongest_cores">Main game thread on the strongest cores only (experiment)</string>
+    <string name="launcher_big_critical_cores">Main and render threads on fast cores for 2+6 chips (experiment)</string>
     <string name="launcher_triple_buffering">Triple buffering (experiment)</string>
     <string name="launcher_texture_cache">Cache transcoded textures (only GPUs without BC, e.g. Mali; up to 1 GB)</string>
     <string name="launcher_precise_limiter">Precise frame limiter (experiment)</string>

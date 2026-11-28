@@ -116,6 +116,7 @@ elseif (ANDROID)
         "os/android/guest_waits_android.cpp"
         "os/android/media_android.cpp"
         "os/android/native_math_android.cpp"
+        "os/android/native_zlib_android.cpp"
         "os/android/overlay_android.cpp"
         "os/android/performance_hint_android.cpp"
         "os/android/process_android.cpp"

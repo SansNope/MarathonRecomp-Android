@@ -71,6 +71,20 @@ namespace
     {
         return Directory() / fmt::format("{:016x}{:016x}.etc", key.high, key.low);
     }
+
+    bool UseDirectCacheRead()
+    {
+        static const bool s_enabled = []
+        {
+            std::error_code error;
+            const bool disabled = std::filesystem::exists(os::android::GetDataRoot() / "texture_cache_direct_read.disabled", error);
+            if (disabled)
+                LOGN("Texture cache direct RAM read disabled by texture_cache_direct_read.disabled.");
+            return !disabled;
+        }();
+
+        return s_enabled;
+    }
 }
 
 bool os::android::texture_cache::IsEnabled()
@@ -96,7 +110,7 @@ os::android::texture_cache::Key os::android::texture_cache::MakeKey(const void* 
     return { hash.low64, hash.high64 };
 }
 
-bool os::android::texture_cache::Read(const Key& key, uint8_t* out, size_t size)
+bool os::android::texture_cache::Read(const Key& key, uint8_t* out, size_t size, bool outIsCacheableRam)
 {
     const int64_t start = NowNs();
     FILE* file = fopen(EntryPath(key).c_str(), "rb");
@@ -107,13 +121,22 @@ bool os::android::texture_cache::Read(const Key& key, uint8_t* out, size_t size)
     }
 
     Header header{};
-    thread_local std::vector<uint8_t> s_payload;
     bool valid = fread(&header, sizeof(header), 1, file) == 1 && header.magic == Magic && header.version == CacheVersion &&
         header.payloadSize == size;
     if (valid)
     {
-        s_payload.resize(size);
-        valid = fread(s_payload.data(), 1, size, file) == size && XXH3_64bits(s_payload.data(), size) == header.payloadHash;
+        if (outIsCacheableRam && UseDirectCacheRead())
+        {
+            valid = fread(out, 1, size, file) == size && XXH3_64bits(out, size) == header.payloadHash;
+        }
+        else
+        {
+            thread_local std::vector<uint8_t> s_payload;
+            s_payload.resize(size);
+            valid = fread(s_payload.data(), 1, size, file) == size && XXH3_64bits(s_payload.data(), size) == header.payloadHash;
+            if (valid)
+                memcpy(out, s_payload.data(), size);
+        }
     }
     fclose(file);
 
@@ -124,7 +147,6 @@ bool os::android::texture_cache::Read(const Key& key, uint8_t* out, size_t size)
         return false;
     }
 
-    memcpy(out, s_payload.data(), size);
     g_hits++;
     g_hitBytes += size;
     g_hitNs += uint64_t(NowNs() - start);

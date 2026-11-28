@@ -203,17 +203,22 @@ namespace
             if (std::find(threads, threads + threadCount, int32_t(caller)) != threads + threadCount)
                 return;
 
-            if (threadCount == MaxSessionThreads)
+            int32_t wanted[MaxSessionThreads]{};
+            size_t wantedCount = 0;
+            for (size_t i = 0; i < threadCount; i++)
             {
-                LOGFN("ADPF: frames now come from thread {}, the session is full.", caller);
+                if (ThreadAlive(threads[i]))
+                    wanted[wantedCount++] = threads[i];
+            }
+
+            if (wantedCount == MaxSessionThreads)
+            {
+                LOGFN("ADPF: frames now come from thread {}, the session is full ({} live threads).", caller, wantedCount);
                 threadsFixed = true;
                 return;
             }
 
-            int32_t wanted[MaxSessionThreads]{};
-            std::copy(threads, threads + threadCount, wanted);
-            size_t wantedCount = threadCount + 1;
-            wanted[threadCount] = int32_t(caller);
+            wanted[wantedCount++] = int32_t(caller);
 
             if (api.setThreads == nullptr)
             {

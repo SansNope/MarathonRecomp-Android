@@ -25,7 +25,7 @@ namespace os::android::texture_cache
     Key MakeKey(const void* source, size_t sourceSize, uint32_t targetFormat, size_t payloadSize);
 
     // Fills `out` with `size` bytes; false on a miss or a damaged entry.
-    bool Read(const Key& key, uint8_t* out, size_t size);
+    bool Read(const Key& key, uint8_t* out, size_t size, bool outIsCacheableRam = false);
 
     void Write(const Key& key, const uint8_t* data, size_t size);
 

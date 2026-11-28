@@ -369,6 +369,19 @@ float ShadowScaleFactor(EShadowResolution ref) {
     }
 }
 
+uint32_t Video::ComputeShadowMapSize(uint32_t baseSize)
+{
+    if (const uint32_t size = Config::GetShadowMapResolutionOverride())
+    {
+        // CSMTextureSize also feeds the Lua viewport/scissor. Use the requested
+        // size directly to avoid applying the legacy multiplier a second time.
+        return size;
+    }
+
+    const float scale = ShadowScaleFactor(Config::GetEffectiveShadowResolution());
+    return static_cast<uint32_t>(static_cast<int>(static_cast<float>(baseSize) * scale));
+}
+
 // CreateArrayTexture
 PPC_FUNC_IMPL(__imp__sub_82619FF0);
 PPC_FUNC(sub_82619FF0)
@@ -377,19 +390,15 @@ PPC_FUNC(sub_82619FF0)
 
     if (*pName == "csm")
     {
-        if (const uint32_t size = Config::GetShadowMapResolutionOverride())
+        if (!Video::s_needsShadowMapResize && Video::RestoreCachedRenderTarget("csm", RenderTargetType::PostEffect))
         {
-            // CSMTextureSize also feeds the Lua viewport/scissor. Use the requested
-            // size directly to avoid applying the legacy multiplier a second time.
-            ctx.r5.u32 = size;
-            ctx.r6.u32 = size;
+            ctx.r3.u32 = 1;
+            return;
         }
-        else
-        {
-            const float scale = ShadowScaleFactor(Config::GetEffectiveShadowResolution());
-            ctx.r5.u32 = static_cast<int>(static_cast<float>(ctx.r5.u32) * scale);
-            ctx.r6.u32 = static_cast<int>(static_cast<float>(ctx.r6.u32) * scale);
-        }
+
+        const uint32_t size = Video::ComputeShadowMapSize(ctx.r5.u32);
+        ctx.r5.u32 = size;
+        ctx.r6.u32 = size;
     }
 
     g_surfaceCreationName = pName->c_str();

@@ -333,6 +333,19 @@ namespace
             std::string decision = "cpus= from thread_affinity.enabled";
             if (cpuValue.empty() && !ChooseWorkerCpus(result.cpus, decision))
             {
+                if (CPU_COUNT(&result.cpus) > 0 &&
+                    std::filesystem::exists(os::android::GetDataRoot() / "thread_affinity_big_critical.enabled", error))
+                {
+                    result.enabled = true;
+                    result.workerPrefixes.clear();
+                    result.mainAndRender = true;
+                    result.mainCpus = result.cpus;
+                    result.cpuList = FormatCpus(result.cpus);
+                    LOGFN("Thread affinity enabled (big-critical mode): cpus={} ({}) for main+render only, workers unpinned.",
+                        result.cpuList, decision);
+                    return result;
+                }
+
                 LOGFN("Thread affinity off: {}.", decision);
                 return result;
             }

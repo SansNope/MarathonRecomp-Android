@@ -15,6 +15,9 @@
 #include <user/config.h>
 #include <os/logger.h>
 #include <os/android/guest_waits_android.h>
+#ifdef __ANDROID__
+#include <os/android/storage_android.h>
+#endif
 
 #ifdef _WIN32
 #include <ntstatus.h>
@@ -40,10 +43,50 @@ static uint32_t WaitUntilDeadline(uint32_t timeout, const TTryAcquire& tryAcquir
     }
 }
 
+static bool UseFastKernelEvents()
+{
+#ifdef __ANDROID__
+    // Wait until SDL/JNI is active before touching GetDataRoot().
+    if (SDL_GetAndroidJNIEnv() == nullptr)
+        return false;
+
+    static const bool s_enabled = []()
+    {
+        std::error_code error;
+        const bool disabled = std::filesystem::exists(os::android::GetDataRoot() / "fast_kernel_events.disabled", error);
+        LOGF("Kernel event wake optimization {}.", disabled ? "disabled by fast_kernel_events.disabled" : "enabled");
+        return !disabled;
+    }();
+    return s_enabled;
+#else
+    return true;
+#endif
+}
+
+struct ScopedWaiterCount
+{
+    std::atomic<uint32_t>& count;
+
+    explicit ScopedWaiterCount(std::atomic<uint32_t>& waiterCount) noexcept
+        : count(waiterCount)
+    {
+        count.fetch_add(1, std::memory_order_seq_cst);
+    }
+
+    ~ScopedWaiterCount() noexcept
+    {
+        count.fetch_sub(1, std::memory_order_seq_cst);
+    }
+
+    ScopedWaiterCount(const ScopedWaiterCount&) = delete;
+    ScopedWaiterCount& operator=(const ScopedWaiterCount&) = delete;
+};
+
 struct Event final : KernelObject, HostObject<XKEVENT>
 {
     bool manualReset;
     std::atomic<bool> signaled;
+    std::atomic<uint32_t> waiters{ 0 };
 
     Event(XKEVENT* header)
         : manualReset(!header->Type), signaled(!!header->SignalState)
@@ -61,13 +104,13 @@ struct Event final : KernelObject, HostObject<XKEVENT>
         {
             if (manualReset)
             {
-                if (!signaled)
+                if (!signaled.load(std::memory_order_acquire))
                     return STATUS_TIMEOUT;
             }
             else
             {
                 bool expected = true;
-                if (!signaled.compare_exchange_strong(expected, false))
+                if (!signaled.compare_exchange_strong(expected, false, std::memory_order_acq_rel))
                     return STATUS_TIMEOUT;
             }
         }
@@ -75,22 +118,29 @@ struct Event final : KernelObject, HostObject<XKEVENT>
         {
             if (manualReset)
             {
-                if (!signaled)
+                if (!signaled.load(std::memory_order_acquire))
                 {
                     GUEST_WAIT_SCOPE_ON(Event, this);
-                    signaled.wait(false);
+                    ScopedWaiterCount waiterGuard(waiters);
+                    while (!signaled.load(std::memory_order_seq_cst))
+                        signaled.wait(false, std::memory_order_seq_cst);
                 }
             }
             else
             {
-                while (true)
+                bool expected = true;
+                if (!signaled.compare_exchange_strong(expected, false, std::memory_order_acq_rel))
                 {
-                    bool expected = true;
-                    if (signaled.compare_exchange_weak(expected, false))
-                        break;
-
                     GUEST_WAIT_SCOPE_ON(Event, this);
-                    signaled.wait(expected);
+                    ScopedWaiterCount waiterGuard(waiters);
+                    while (true)
+                    {
+                        expected = true;
+                        if (signaled.compare_exchange_weak(expected, false, std::memory_order_seq_cst))
+                            break;
+
+                        signaled.wait(false, std::memory_order_seq_cst);
+                    }
                 }
             }
         }
@@ -114,25 +164,29 @@ struct Event final : KernelObject, HostObject<XKEVENT>
 
     bool Set()
     {
-        signaled = true;
+        signaled.store(true, std::memory_order_seq_cst);
         GUEST_WAIT_SIGNAL(this);
 
-        if (manualReset)
-            signaled.notify_all();
-        else
-            signaled.notify_one();
+        if (!UseFastKernelEvents() || waiters.load(std::memory_order_seq_cst) != 0)
+        {
+            if (manualReset)
+                signaled.notify_all();
+            else
+                signaled.notify_one();
+        }
 
         return TRUE;
     }
 
     bool Reset()
     {
-        signaled = false;
+        signaled.store(false, std::memory_order_release);
         return TRUE;
     }
 };
 
 static std::atomic<uint32_t> g_keSetEventGeneration;
+static std::atomic<uint32_t> g_multiEventWaiters{ 0 };
 
 struct Semaphore final : KernelObject, HostObject<XKSEMAPHORE>
 {
@@ -1138,8 +1192,9 @@ bool KeSetEvent(XKEVENT* pEvent, uint32_t Increment, bool Wait)
 {
     bool result = QueryKernelObject<Event>(*pEvent)->Set();
 
-    ++g_keSetEventGeneration;
-    g_keSetEventGeneration.notify_all();
+    g_keSetEventGeneration.fetch_add(1, std::memory_order_seq_cst);
+    if (!UseFastKernelEvents() || g_multiEventWaiters.load(std::memory_order_seq_cst) != 0)
+        g_keSetEventGeneration.notify_all();
 
     return result;
 }
@@ -1858,9 +1913,10 @@ uint32_t KeWaitForMultipleObjects(uint32_t Count, xpointer<XDISPATCHER_HEADER>* 
         for (size_t i = 0; i < Count; i++)
             s_events[i] = QueryKernelObject<Event>(*Objects[i]);
 
+        ScopedWaiterCount multiWaiterGuard(g_multiEventWaiters);
         while (true)
         {
-            uint32_t generation = g_keSetEventGeneration.load();
+            uint32_t generation = g_keSetEventGeneration.load(std::memory_order_seq_cst);
 
             for (size_t i = 0; i < Count; i++)
             {
@@ -1871,7 +1927,7 @@ uint32_t KeWaitForMultipleObjects(uint32_t Count, xpointer<XDISPATCHER_HEADER>* 
             }
 
             GUEST_WAIT_SCOPE(Multiple);
-            g_keSetEventGeneration.wait(generation);
+            g_keSetEventGeneration.wait(generation, std::memory_order_seq_cst);
         }
     }
 

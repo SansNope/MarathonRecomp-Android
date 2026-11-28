@@ -10,6 +10,7 @@
 #include <plume_render_interface.h>
 #include <os/logger.h>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 #define D3DCLEAR_TARGET  0x1
@@ -24,18 +25,28 @@
 
 using namespace plume;
 
+enum class RenderTargetType
+{
+    FrameBuffer,
+    PostEffect,
+    PostEffectAfter
+};
+
 struct Video
 {
     static inline uint32_t s_viewportWidth;
     static inline uint32_t s_viewportHeight;
 
     static inline bool s_needsResize;
+    static inline bool s_needsShadowMapResize = true;
 
     static bool CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry);
     static void WaitOnSwapChain();
     static void Present();
     static bool IsResizePending();
-    static void Resize(uint32_t width, uint32_t height);
+    static bool Resize(uint32_t width, uint32_t height);
+    static uint32_t ComputeShadowMapSize(uint32_t baseSize = 1024);
+    static bool RestoreCachedRenderTarget(std::string_view name, const RenderTargetType type);
     static void StartPipelinePrecompilation();
     static void WaitForGPU();
     static void FlushPendingUploads();
