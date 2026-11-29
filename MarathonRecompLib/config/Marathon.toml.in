@@ -977,3 +977,16 @@ name = "ControllableTornadoAttack_SetSoundCue"
 address = 0x8226A4F4
 registers = ["r30", "r5"]
 after_instruction = true
+
+# High-FPS (>60 FPS / Unlocked) gimmick & air physics fixes.
+[[midasm_hook]]
+name = "CommonWind_LiftVelocityFix"
+address = 0x822098DC
+registers = ["f0", "f1"]
+jump_address = 0x822098E0
+
+[[midasm_hook]]
+name = "CommonContext_AirAccelerationFix"
+address = 0x8220C9D8
+registers = ["f0", "f29"]
+jump_address = 0x8220C9DC

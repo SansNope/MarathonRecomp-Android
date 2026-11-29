@@ -46,6 +46,9 @@
     <string name="launcher_triple_buffering">Тройная буферизация (эксперимент)</string>
     <string name="launcher_texture_cache">Кэш перекодированных текстур (только GPU без BC, напр. Mali; до 1 ГБ)</string>
     <string name="launcher_precise_limiter">Точный лимитер кадров (эксперимент)</string>
+    <string name="launcher_depth_copy_clear_merge">Объединять очистку глубины после копии (эксперимент, Mali)</string>
+    <string name="launcher_depth_d24s8">Формат глубины D24_S8 вместо D32F_S8 (эксперимент, Mali)</string>
+    <string name="launcher_color_copy_transfer">Vulkan transfer для полноразмерных копий RGBA8 (эксперимент)</string>
     <string name="launcher_open_logs">Открыть логи</string>
     <string name="launcher_share_logs">Поделиться логом</string>
     <string name="launcher_recommended">Рекомендуемые настройки</string>
@@ -70,6 +73,13 @@
     <string name="launcher_driver_recovery">Прошлый запуск Vulkan не завершился. Автовосстановление один раз использует системный драйвер; если проблема повторится, выберите здесь «Системный».</string>
     <string name="launcher_log_found">Найден последний лог (%1$s).</string>
     <string name="launcher_log_missing">Лога пока нет. Он создаётся при запуске игры.</string>
+    <string name="launcher_hw_profile">Железо: %1$s • %2$s • %3$s • %4$d Гц (Рекомендуемый профиль: %5$s)</string>
+    <string name="launcher_hw_tier_high">Высокий</string>
+    <string name="launcher_hw_tier_mid">Средний</string>
+    <string name="launcher_hw_tier_low">Базовый</string>
+    <string name="launcher_hw_big_critical_note">Обнаружена топология CPU: %1$s</string>
+    <string name="launcher_driver_non_adreno_warning">Внимание: драйверы Turnip работают только на GPU Qualcomm Adreno. Обнаружен %1$s — рекомендуется выбрать «Системный».</string>
+    <string name="launcher_recommended_applied_toast">Применены рекомендуемые настройки для %1$s (профиль: %2$s).</string>
 
     <string-array name="driver_labels">
         <item>Авто (рекомендуется)</item><item>Системный</item><item>Встроенный Turnip</item><item>Adreno 710 (Vauzi)</item><item>A725 Performance (экспериментальный; sysmem+nobin)</item><item>Adreno 8xx (Snapdragon 8 Elite; sysmem+nobin)</item><item>Импортированный</item>

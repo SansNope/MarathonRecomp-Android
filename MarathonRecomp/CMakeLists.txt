@@ -115,6 +115,7 @@ elseif (ANDROID)
         "os/android/logger_android.cpp"
         "os/android/guest_waits_android.cpp"
         "os/android/media_android.cpp"
+        "os/android/native_havok_mopp_android.cpp"
         "os/android/native_math_android.cpp"
         "os/android/native_zlib_android.cpp"
         "os/android/overlay_android.cpp"
@@ -255,6 +256,7 @@ set(MARATHON_RECOMP_MOD_CXX_SOURCES
 
 set(MARATHON_RECOMP_UTILS_CXX_SOURCES
     "utils/bit_stream.cpp"
+    "utils/message_box.cpp"
     "utils/ring_buffer.cpp"
 )
 

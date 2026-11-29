@@ -49,6 +49,9 @@
     <string name="launcher_triple_buffering">Triple buffering (experiment)</string>
     <string name="launcher_texture_cache">Cache transcoded textures (only GPUs without BC, e.g. Mali; up to 1 GB)</string>
     <string name="launcher_precise_limiter">Precise frame limiter (experiment)</string>
+    <string name="launcher_depth_copy_clear_merge">Merge depth clear after copy (Mali experiment)</string>
+    <string name="launcher_depth_d24s8">Prefer D24_S8 depth/stencil format (Mali experiment)</string>
+    <string name="launcher_color_copy_transfer">Use Vulkan transfer for RGBA8 color copies (experiment)</string>
     <string name="launcher_open_logs">Open logs</string>
     <string name="launcher_share_logs">Share log</string>
     <string name="launcher_recommended">Recommended settings</string>
@@ -73,6 +76,13 @@
     <string name="launcher_driver_recovery">The previous Vulkan startup did not finish. Auto recovery will use the system driver once; choose System here if the problem repeats.</string>
     <string name="launcher_log_found">Latest log found (%1$s).</string>
     <string name="launcher_log_missing">No log yet. A log is created when the game starts.</string>
+    <string name="launcher_hw_profile">Hardware: %1$s • %2$s • %3$s • %4$d Hz (Recommended profile: %5$s)</string>
+    <string name="launcher_hw_tier_high">High</string>
+    <string name="launcher_hw_tier_mid">Medium</string>
+    <string name="launcher_hw_tier_low">Basic</string>
+    <string name="launcher_hw_big_critical_note">Detected CPU topology: %1$s</string>
+    <string name="launcher_driver_non_adreno_warning">Warning: Turnip drivers only work on Qualcomm Adreno GPUs. Detected %1$s — “System” is recommended.</string>
+    <string name="launcher_recommended_applied_toast">Applied recommended settings for %1$s (%2$s profile).</string>
 
     <string-array name="driver_labels">
         <item>Auto (recommended)</item><item>System</item><item>Bundled Turnip</item><item>Adreno 710 (Vauzi)</item><item>A725 Performance (experimental; sysmem+nobin)</item><item>Adreno 8xx (Snapdragon 8 Elite; sysmem+nobin)</item><item>Imported</item>

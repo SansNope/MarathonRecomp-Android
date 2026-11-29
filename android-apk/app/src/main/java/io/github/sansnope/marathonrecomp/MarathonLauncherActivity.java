@@ -144,12 +144,19 @@ public final class MarathonLauncherActivity extends Activity {
     private CompoundButton tripleBufferingSwitch;
     private CompoundButton textureCacheSwitch;
     private CompoundButton preciseLimiterSwitch;
+    private CompoundButton depthCopyClearMergeSwitch;
+    private CompoundButton depthD24S8Switch;
+    private CompoundButton colorCopyTransferSwitch;
     // Recommended state of each game switch: switches that differ are highlighted and listed in
     // recommendedStatus, and the "Recommended settings" button restores them. skipIntro is a
     // preference rather than a game setting and is not part of it.
     private final LinkedHashMap<CompoundButton, Boolean> recommendedSwitches = new LinkedHashMap<>();
     private TextView recommendedStatus;
+    private TextView hardwareProfileStatus;
+    private TextView cpuTopologyStatus;
+    private DeviceHardwareProfile hardwareProfile;
     private SharedPreferences prefs;
+    private static final String PREF_HW_INITIALIZED = "hw_profile_v1_initialized";
     private InstallState lastInstallState;
     private TextView storageStatus;
     private TextView saveStorageStatus;
@@ -185,8 +192,10 @@ public final class MarathonLauncherActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getPreferences(MODE_PRIVATE);
+        hardwareProfile = DeviceHardwareProfile.detect(this, prefs);
         setContentView(buildPage());
         ImmersiveWindow.hideSystemBars(this);
+        maybeAutoApplyHardwareProfileOnFirstRun();
         loadSettings();
     }
 
@@ -347,6 +356,14 @@ public final class MarathonLauncherActivity extends Activity {
     }
 
     private void buildGraphicsSection(LinearLayout section) {
+        hardwareProfileStatus = statusText();
+        hardwareProfileStatus.setText(getString(R.string.launcher_hw_profile,
+            hardwareProfile.displaySocName(),
+            hardwareProfile.displayGpuName(),
+            hardwareProfile.formatRamGb(),
+            hardwareProfile.maxRefreshHz,
+            tierDisplayName(hardwareProfile.tier)));
+        section.addView(hardwareProfileStatus);
         driverStatus = statusText();
         section.addView(driverStatus);
         driverSpinner = spinner(R.array.driver_labels);
@@ -358,6 +375,7 @@ public final class MarathonLauncherActivity extends Activity {
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 applyDriverPresetToLauncher();
                 updateSummaries();
+                updateDriverStatusText();
             }
 
             @Override
@@ -386,11 +404,11 @@ public final class MarathonLauncherActivity extends Activity {
         limitObjectShadowsSwitch = switchRow(section, R.string.launcher_limit_object_shadows);
         shortShadowDistanceSwitch = switchRow(section, R.string.launcher_short_shadow_distance);
         disableBloomSwitch = switchRow(section, R.string.launcher_disable_bloom);
-        recommend(lowGraphicsSwitch, false);
-        recommend(reducedOutputSwitch, false);
-        recommend(limitObjectShadowsSwitch, false);
-        recommend(shortShadowDistanceSwitch, false);
-        recommend(disableBloomSwitch, false);
+        recommend(lowGraphicsSwitch, recommendedValue(DeviceHardwareProfile.KEY_LOW_GRAPHICS, false));
+        recommend(reducedOutputSwitch, recommendedValue(DeviceHardwareProfile.KEY_REDUCED_OUTPUT, false));
+        recommend(limitObjectShadowsSwitch, recommendedValue(DeviceHardwareProfile.KEY_LIMIT_OBJECT_SHADOWS, false));
+        recommend(shortShadowDistanceSwitch, recommendedValue(DeviceHardwareProfile.KEY_SHORT_SHADOW_DISTANCE, false));
+        recommend(disableBloomSwitch, recommendedValue(DeviceHardwareProfile.KEY_DISABLE_BLOOM, false));
         TextView graphicsHint = statusText();
         graphicsHint.setText(R.string.launcher_low_graphics_hint);
         graphicsHint.setPadding(0, dp(8), 0, dp(8));
@@ -419,20 +437,30 @@ public final class MarathonLauncherActivity extends Activity {
         tripleBufferingSwitch = switchRow(section, R.string.launcher_triple_buffering);
         textureCacheSwitch = switchRow(section, R.string.launcher_texture_cache);
         preciseLimiterSwitch = switchRow(section, R.string.launcher_precise_limiter);
-        recommend(overlaySwitch, false);
-        recommend(perfLogSwitch, false);
-        recommend(profilerSwitch, false);
-        recommend(pipelineCacheSwitch, true);
-        recommend(affinitySwitch, true);
-        recommend(performanceHintSwitch, true);
-        recommend(renderPassSwitch, true);
-        recommend(strongestCoresSwitch, false);
-        recommend(bigCriticalCoresSwitch, false);
-        recommend(tripleBufferingSwitch, false);
-        recommend(textureCacheSwitch, true);
-        recommend(preciseLimiterSwitch, false);
+        depthCopyClearMergeSwitch = switchRow(section, R.string.launcher_depth_copy_clear_merge);
+        depthD24S8Switch = switchRow(section, R.string.launcher_depth_d24s8);
+        colorCopyTransferSwitch = switchRow(section, R.string.launcher_color_copy_transfer);
+        recommend(overlaySwitch, recommendedValue(DeviceHardwareProfile.KEY_OVERLAY, false));
+        recommend(perfLogSwitch, recommendedValue(DeviceHardwareProfile.KEY_PERF_LOG, false));
+        recommend(profilerSwitch, recommendedValue(DeviceHardwareProfile.KEY_PROFILER, false));
+        recommend(pipelineCacheSwitch, recommendedValue(DeviceHardwareProfile.KEY_PIPELINE_CACHE, true));
+        recommend(affinitySwitch, recommendedValue(DeviceHardwareProfile.KEY_AFFINITY, true));
+        recommend(performanceHintSwitch, recommendedValue(DeviceHardwareProfile.KEY_PERFORMANCE_HINT, true));
+        recommend(renderPassSwitch, recommendedValue(DeviceHardwareProfile.KEY_RENDER_PASS, true));
+        recommend(strongestCoresSwitch, recommendedValue(DeviceHardwareProfile.KEY_STRONGEST_CORES, false));
+        recommend(bigCriticalCoresSwitch, recommendedValue(DeviceHardwareProfile.KEY_BIG_CRITICAL_CORES, false));
+        recommend(tripleBufferingSwitch, recommendedValue(DeviceHardwareProfile.KEY_TRIPLE_BUFFERING, false));
+        recommend(textureCacheSwitch, recommendedValue(DeviceHardwareProfile.KEY_TEXTURE_CACHE, true));
+        recommend(preciseLimiterSwitch, recommendedValue(DeviceHardwareProfile.KEY_PRECISE_LIMITER, false));
+        recommend(depthCopyClearMergeSwitch, recommendedValue(DeviceHardwareProfile.KEY_DEPTH_COPY_CLEAR_MERGE, false));
+        recommend(depthD24S8Switch, recommendedValue(DeviceHardwareProfile.KEY_DEPTH_D24S8, false));
+        recommend(colorCopyTransferSwitch, recommendedValue(DeviceHardwareProfile.KEY_COLOR_COPY_TRANSFER, false));
+        cpuTopologyStatus = statusText();
+        cpuTopologyStatus.setPadding(0, dp(10), 0, 0);
+        cpuTopologyStatus.setText(getString(R.string.launcher_hw_big_critical_note, hardwareProfile.cpuTopologySummary));
+        section.addView(cpuTopologyStatus);
         recommendedStatus = statusText();
-        recommendedStatus.setPadding(0, dp(12), 0, 0);
+        recommendedStatus.setPadding(0, dp(6), 0, 0);
         section.addView(recommendedStatus);
         diagnosticsStatus = statusText();
         section.addView(diagnosticsStatus);
@@ -442,23 +470,62 @@ public final class MarathonLauncherActivity extends Activity {
             button(R.string.launcher_open_logs, view -> openFiles("transfer")));
     }
 
+    private boolean recommendedValue(String key, boolean fallback) {
+        if (hardwareProfile == null || hardwareProfile.recommendedSwitches == null) return fallback;
+        Boolean val = hardwareProfile.recommendedSwitches.get(key);
+        return val != null ? val : fallback;
+    }
+
+    private String tierDisplayName(DeviceHardwareProfile.Tier tier) {
+        if (tier == null) return getString(R.string.launcher_hw_tier_mid);
+        switch (tier) {
+            case HIGH:
+                return getString(R.string.launcher_hw_tier_high);
+            case LOW:
+                return getString(R.string.launcher_hw_tier_low);
+            case MID:
+            default:
+                return getString(R.string.launcher_hw_tier_mid);
+        }
+    }
+
     private void recommend(CompoundButton toggle, boolean value) {
         recommendedSwitches.put(toggle, value);
         toggle.setOnCheckedChangeListener((button, checked) -> updateRecommendedState());
     }
 
     private void applyRecommended() {
-        shadowResolutionSpinner.setSelection(0);
+        int currentDriverPos = Math.max(0, driverSpinner.getSelectedItemPosition());
+        String currentDriver = currentDriverPos < DRIVER_VALUES.length ? DRIVER_VALUES[currentDriverPos] : "";
+        boolean keepImported = "Imported".equalsIgnoreCase(currentDriver)
+            && !readFirstLine(new File(getFilesDir(), "turnip/last_imported_driver.txt")).isEmpty();
+        if (!keepImported) {
+            select(driverSpinner, hardwareProfile.recommendedDriver, DRIVER_VALUES);
+            applyDriverPresetToLauncher();
+        }
+        if (hardwareProfile.recommendedShadowResolution.isEmpty()) {
+            shadowResolutionSpinner.setSelection(0);
+        } else {
+            select(shadowResolutionSpinner, hardwareProfile.recommendedShadowResolution, SHADOW_MAP_RESOLUTION_VALUES);
+        }
         for (Map.Entry<CompoundButton, Boolean> entry : recommendedSwitches.entrySet()) {
             entry.getKey().setChecked(entry.getValue());
         }
         updateRecommendedState();
+        updateSummaries();
+        updateDriverStatusText();
+        Toast.makeText(this, getString(R.string.launcher_recommended_applied_toast,
+            hardwareProfile.displaySocName(), tierDisplayName(hardwareProfile.tier)), Toast.LENGTH_SHORT).show();
     }
 
     private void updateRecommendedState() {
         if (recommendedStatus == null) return;
         StringBuilder changed = new StringBuilder();
-        if (shadowResolutionSpinner.getSelectedItemPosition() > 0) {
+        int shadowPos = Math.max(0, shadowResolutionSpinner.getSelectedItemPosition());
+        String currentShadow = shadowPos < SHADOW_MAP_RESOLUTION_VALUES.length
+            ? SHADOW_MAP_RESOLUTION_VALUES[shadowPos]
+            : "";
+        if (!hardwareProfile.recommendedShadowResolution.equals(currentShadow)) {
             changed.append(getString(R.string.launcher_shadow_map_resolution));
         }
         for (Map.Entry<CompoundButton, Boolean> entry : recommendedSwitches.entrySet()) {
@@ -932,6 +999,25 @@ public final class MarathonLauncherActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 31) {
             sb.append("SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');
         }
+        if (hardwareProfile != null) {
+            sb.append("\n[Hardware Profile]\n");
+            sb.append("Detected SoC: ").append(hardwareProfile.displaySocName()).append('\n');
+            sb.append("Vulkan hardware prop: ").append(hardwareProfile.vulkanHardware).append('\n');
+            sb.append("GL Vendor / Renderer: ").append(hardwareProfile.glVendor)
+              .append(" / ").append(hardwareProfile.glRenderer).append('\n');
+            sb.append("GPU Family: ").append(hardwareProfile.gpuFamily)
+              .append(" (Adreno #").append(hardwareProfile.adrenoNumber).append(")\n");
+            sb.append("CPU Topology: ").append(hardwareProfile.cpuTopologySummary)
+              .append(", fewBig=").append(hardwareProfile.isFewBigCoresTopology).append('\n');
+            sb.append("RAM: ").append(hardwareProfile.ramMb).append(" MiB (")
+              .append(hardwareProfile.formatRamGb()).append(")\n");
+            sb.append("Display Max Refresh: ").append(hardwareProfile.maxRefreshHz).append(" Hz\n");
+            sb.append("Tier: ").append(hardwareProfile.tier)
+              .append(", Recommended Driver: ").append(hardwareProfile.recommendedDriver)
+              .append(", Recommended Shadow Res: ")
+              .append(hardwareProfile.recommendedShadowResolution.isEmpty() ? "Auto" : hardwareProfile.recommendedShadowResolution)
+              .append('\n');
+        }
 
         File gameRoot = AppStorage.activeGameRoot(this);
         sb.append("Game root: ").append(gameRoot)
@@ -1028,6 +1114,16 @@ public final class MarathonLauncherActivity extends Activity {
         installSummary.setTextColor(COLOR_DANGER);
         updateSummaries();
 
+        updateDriverStatusText();
+
+        File log = new File(AppStorage.transferRoot(this), "log.txt");
+        diagnosticsStatus.setText(log.isFile()
+            ? getString(R.string.launcher_log_found, formatBytes(log.length()))
+            : getString(R.string.launcher_log_missing));
+    }
+
+    private void updateDriverStatusText() {
+        if (driverStatus == null) return;
         File installedMarker = new File(getFilesDir(), "turnip/last_imported_driver.txt");
         File recoveryMarker = new File(getFilesDir(), "vulkan_startup_state.txt");
         int pending = 0;
@@ -1035,8 +1131,17 @@ public final class MarathonLauncherActivity extends Activity {
             pending += countDriverPackages(importDir);
         }
         String imported = readFirstLine(installedMarker);
+        int selectedDriverPos = driverSpinner != null ? Math.max(0, driverSpinner.getSelectedItemPosition()) : 0;
+        String selectedDriver = selectedDriverPos < DRIVER_VALUES.length ? DRIVER_VALUES[selectedDriverPos] : "";
+        boolean incompatibleTurnip = hardwareProfile != null
+            && hardwareProfile.isDriverIncompatibleWithGpu(selectedDriver);
+
         if (recoveryMarker.isFile()) {
             driverStatus.setText(R.string.launcher_driver_recovery);
+            driverStatus.setTextColor(COLOR_DANGER);
+        } else if (incompatibleTurnip) {
+            driverStatus.setText(getString(R.string.launcher_driver_non_adreno_warning,
+                hardwareProfile.displayGpuName()));
             driverStatus.setTextColor(COLOR_DANGER);
         } else if (pending > 0) {
             driverStatus.setText(getString(R.string.launcher_driver_pending, pending));
@@ -1048,11 +1153,6 @@ public final class MarathonLauncherActivity extends Activity {
             driverStatus.setText(R.string.launcher_driver_builtin);
             driverStatus.setTextColor(COLOR_TEXT_SECONDARY);
         }
-
-        File log = new File(AppStorage.transferRoot(this), "log.txt");
-        diagnosticsStatus.setText(log.isFile()
-            ? getString(R.string.launcher_log_found, formatBytes(log.length()))
-            : getString(R.string.launcher_log_missing));
     }
 
     private InstallState inspectInstallation() {
@@ -1091,6 +1191,55 @@ public final class MarathonLauncherActivity extends Activity {
         return new InstallState(true, dlc == DLC_DIRECTORIES.length
             ? getString(R.string.game_ready_all_dlc)
             : getString(R.string.game_ready_missing_dlc, dlc, DLC_DIRECTORIES.length), dlc);
+    }
+
+    private void maybeAutoApplyHardwareProfileOnFirstRun() {
+        if (prefs.getBoolean(PREF_HW_INITIALIZED, false) || hardwareProfile == null) return;
+        File root = AppStorage.activeGameRoot(this);
+        if (hasExistingUserSetup(root)) {
+            // Preserve existing user config and markers across upgrades.
+            prefs.edit().putBoolean(PREF_HW_INITIALIZED, true).apply();
+            return;
+        }
+        try {
+            AppStorage.validateRoot(this, root);
+            LinkedHashMap<String, String> values = new LinkedHashMap<>();
+            values.put("Video.VulkanDriver", quote(hardwareProfile.recommendedDriver));
+            patchConfig(AppStorage.configFile(this), values);
+
+            String shadow = hardwareProfile.recommendedShadowResolution;
+            setMarker(new File(root, SHADOW_MAP_RESOLUTION), !shadow.isEmpty(), shadow + "\n");
+            Map<String, Boolean> sw = hardwareProfile.recommendedSwitches;
+            setMarker(new File(root, MARKER_LOW_GRAPHICS), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_LOW_GRAPHICS)), "");
+            setMarker(new File(root, MARKER_REDUCED_OUTPUT), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_REDUCED_OUTPUT)), "");
+            setMarker(new File(root, MARKER_LIMIT_OBJECT_SHADOWS), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_LIMIT_OBJECT_SHADOWS)), "");
+            setMarker(new File(root, MARKER_SHORT_SHADOW_DISTANCE), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_SHORT_SHADOW_DISTANCE)), "");
+            setMarker(new File(root, MARKER_NO_BLOOM), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_DISABLE_BLOOM)), "");
+            setMarker(new File(root, MARKER_BIG_CRITICAL_CORES), Boolean.TRUE.equals(sw.get(DeviceHardwareProfile.KEY_BIG_CRITICAL_CORES)), "");
+            prefs.edit()
+                .putBoolean(PREF_HW_INITIALIZED, true)
+                .putBoolean("hw_profile_auto_applied", true)
+                .apply();
+        } catch (IOException ignored) {
+            // Leave uninitialized so first writable launch can still apply defaults.
+        }
+    }
+
+    private boolean hasExistingUserSetup(File root) {
+        if (AppStorage.configFile(this).isFile()) return true;
+        if (prefs.contains("vulkan_driver_mode")) return true;
+        if (new File(root, SHADOW_MAP_RESOLUTION).isFile()) return true;
+        File[] children = root.listFiles();
+        if (children != null) {
+            for (File f : children) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (name.endsWith(".enabled") || name.endsWith(".disabled")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void loadSettings() {
@@ -1137,6 +1286,10 @@ public final class MarathonLauncherActivity extends Activity {
     private static final String MARKER_OLD_TEXTURE_CACHE = "texture_cache.enabled";
     // Experiment, off by default: tighter frame limiter sleep.
     private static final String MARKER_PRECISE_LIMITER = "precise_frame_limiter.enabled";
+    // Experiments, off by default: Mali/Vulkan depth & color copy render-pass optimizations.
+    private static final String MARKER_DEPTH_COPY_CLEAR_MERGE = "depth_copy_clear_merge.enabled";
+    private static final String MARKER_DEPTH_D24S8 = "depth_d24s8.enabled";
+    private static final String MARKER_COLOR_COPY_TRANSFER = "color_copy_transfer.enabled";
 
     private void loadGameSwitches() {
         File root = AppStorage.activeGameRoot(this);
@@ -1175,6 +1328,9 @@ public final class MarathonLauncherActivity extends Activity {
         tripleBufferingSwitch.setChecked(new File(root, MARKER_TRIPLE_BUFFERING).isFile());
         textureCacheSwitch.setChecked(!new File(root, MARKER_NO_TEXTURE_CACHE).isFile());
         preciseLimiterSwitch.setChecked(new File(root, MARKER_PRECISE_LIMITER).isFile());
+        depthCopyClearMergeSwitch.setChecked(new File(root, MARKER_DEPTH_COPY_CLEAR_MERGE).isFile());
+        depthD24S8Switch.setChecked(new File(root, MARKER_DEPTH_D24S8).isFile());
+        colorCopyTransferSwitch.setChecked(new File(root, MARKER_COLOR_COPY_TRANSFER).isFile());
         updateRecommendedState();
     }
 
@@ -1199,6 +1355,9 @@ public final class MarathonLauncherActivity extends Activity {
         setMarker(new File(root, MARKER_TRIPLE_BUFFERING), tripleBufferingSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_NO_TEXTURE_CACHE), !textureCacheSwitch.isChecked(), "");
         setMarker(new File(root, MARKER_PRECISE_LIMITER), preciseLimiterSwitch.isChecked(), "");
+        setMarker(new File(root, MARKER_DEPTH_COPY_CLEAR_MERGE), depthCopyClearMergeSwitch.isChecked(), "");
+        setMarker(new File(root, MARKER_DEPTH_D24S8), depthD24S8Switch.isChecked(), "");
+        setMarker(new File(root, MARKER_COLOR_COPY_TRANSFER), colorCopyTransferSwitch.isChecked(), "");
     }
 
     private boolean saveSettings() {

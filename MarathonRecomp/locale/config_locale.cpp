@@ -1072,12 +1072,12 @@ CONFIG_DEFINE_LOCALE(VSync)
 
 CONFIG_DEFINE_LOCALE(FPS)
 {
-    { ELanguage::English,  { "FPS", "Set the max frame rate the game can run at. WARNING: this may introduce glitches at frame rates other than 60 FPS." } },
-    { ELanguage::Japanese, { "フレームレート上限", "ゲームが実行できる最大フレームレートを設定します　警告:60FPS以外のフレームレートでは不具合が発生する可能性があります" } },
-    { ELanguage::German,   { "FPS", "Bestimmt die maximale Bildwiederholrate. WARNUNG: es können Fehler bei einer Bildwiederholrate über 60 FPS auftreten." } },
-    { ELanguage::French,   { "IPS", "Limiter le nombre d'images par seconde. ATTENTION : Cela peut provoquer des bugs à des fréquences autres que 60 IPS." } },
-    { ELanguage::Spanish,  { "FPS", "Establece la tasa máxima de fotogramas a la que puede ejecutarse el juego. ADVERTENCIA: esto puede provocar fallos en velocidades distintas a 60 FPS." } },
-    { ELanguage::Italian,  { "FPS", "Imposta il framerate massimo del gioco. ATTENZIONE: questa opzione può causare problemi con dei framerate rate superiori a 60 FPS." } }
+    { ELanguage::English,  { "FPS", "Set the max frame rate. 60 FPS matches original Xbox 360 physics and event timing. 61-120 FPS uses stabilized physics substepping. Above 120 FPS enables dynamic Havok stepping, which may alter vehicle physics or scripted triggers." } },
+    { ELanguage::Japanese, { "フレームレート上限", "最大フレームレートを設定します。60 FPSはXbox 360版の物理とイベント進行に最も忠実です。61〜120 FPSでは安定化サブステップを使用します。120 FPS超では可変ステップになり、乗り物やギミックの挙動が変わる場合があります。" } },
+    { ELanguage::German,   { "FPS", "Bestimmt die maximale Bildrate. 60 FPS entspricht der ursprünglichen Xbox-360-Physik und Ereignissteuerung. 61-120 FPS nutzt stabilisiertes Substepping. Über 120 FPS wird ein dynamischer Zeitschritt aktiv, der Fahrzeugphysik und Trigger verändern kann." } },
+    { ELanguage::French,   { "IPS", "Limite la fréquence d'images. 60 IPS correspond à la physique et au timing Xbox 360 d'origine. 61-120 IPS utilise des sous-pas stabilisés. Au-delà de 120 IPS, le pas dynamique peut modifier la physique des véhicules et certains déclencheurs." } },
+    { ELanguage::Spanish,  { "FPS", "Establece la tasa máxima de fotogramas. 60 FPS conserva la física y sincronización originales de Xbox 360. 61-120 FPS usa subpasos estabilizados. Más de 120 FPS activa pasos dinámicos que pueden alterar vehículos y eventos." } },
+    { ELanguage::Italian,  { "FPS", "Imposta il framerate massimo. 60 FPS mantiene fisica e tempistiche originali Xbox 360. 61-120 FPS usa substep stabilizzati. Oltre 120 FPS attiva il passo dinamico, che può alterare la fisica dei veicoli e alcuni trigger." } }
 };
 
 CONFIG_DEFINE_LOCALE(Brightness)

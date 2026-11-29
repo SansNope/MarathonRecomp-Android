@@ -1,6 +1,11 @@
 #include <api/Marathon.h>
 #include <user/config.h>
 #include <app.h>
+#include <algorithm>
+#ifdef __ANDROID__
+#include <os/android/storage_android.h>
+#include <os/logger.h>
+#endif
 
 constexpr double REFERENCE_DELTA_TIME = 1.0 / 60.0;
 
@@ -26,6 +31,24 @@ bool HasFrameElapsed(double reference, double& timeElapsed, double deltaTime)
     timeElapsed = 0.0f;
 
     return true;
+}
+
+static bool UseHfrGimmickPhysics()
+{
+#ifdef __ANDROID__
+    static const bool s_enabled = []()
+    {
+        std::error_code error;
+        const bool disabled = std::filesystem::exists(
+            os::android::GetDataRoot() / "hfr_gimmick_physics.disabled", error);
+        LOGF("High-FPS gimmick/air physics normalization {}.",
+            disabled ? "disabled by hfr_gimmick_physics.disabled" : "enabled");
+        return !disabled;
+    }();
+    return s_enabled;
+#else
+    return true;
+#endif
 }
 
 // Sonicteam::SoX::Physics::Havok::WorldHavok::Update
@@ -267,4 +290,31 @@ bool ObjectVehicleBike_EnemyShot_DisableVehicleCollisionLayer(PPCRegister& r3)
     }
 
     return true;
+}
+
+// Sonicteam::Player::State::CommonWind lift velocity fix (sub_82209858 @ 0x822098DC)
+// sub_82209858 multiplies windForce by f1 (dt) to produce m_BaseSpeedVert, which
+// PostureControl later integrates by dt again; normalize to 1/60s above 60 FPS.
+void CommonWind_LiftVelocityFix(PPCRegister& f0, PPCRegister& f1)
+{
+    const double scale = (UseHfrGimmickPhysics() && Config::FPS > 60)
+        ? REFERENCE_DELTA_TIME
+        : f1.f64;
+    f0.f64 = double(float(f0.f64 * scale));
+}
+
+// Sonicteam::Player::State::CommonContext air horizontal acceleration fix (sub_8220C938 @ 0x8220C9D8)
+// Replaces fsqrts(acc^2 * dt) with fsqrts(acc^2 * dt * (dt / (1/60))) = |acc| * dt * sqrt(60)
+// so air steering acceleration stays invariant above 60 FPS.
+void CommonContext_AirAccelerationFix(PPCRegister& f0, PPCRegister& f29)
+{
+    if (UseHfrGimmickPhysics() && Config::FPS > 60)
+    {
+        const double dt = f29.f64;
+        f0.f64 = double(float(f0.f64 * dt * (dt / REFERENCE_DELTA_TIME)));
+    }
+    else
+    {
+        f0.f64 = double(float(f0.f64 * f29.f64));
+    }
 }

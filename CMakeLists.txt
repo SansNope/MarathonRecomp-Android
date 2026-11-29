@@ -1,6 +1,7 @@
 cmake_minimum_required (VERSION 3.20)
 
 option(MARATHON_RECOMP_HOST_TOOLS_ONLY "Only build the host code-generation tools (XenonRecomp, XenosRecomp, file_to_c, u8extract), skipping the game executable and its platform-specific dependencies. Used to produce host binaries for cross-compiling to another target platform." OFF)
+option(MARATHON_RECOMP_ENABLE_LTO "Enable ThinLTO (-flto=thin) for Clang builds" OFF)
 
 # Optional zlib source tree for u8extract in a MARATHON_RECOMP_HOST_TOOLS_ONLY pass,
 # so the host tools can be built without vcpkg (which needs a full Visual Studio on Windows).
@@ -110,4 +111,14 @@ if (NOT MARATHON_RECOMP_HOST_TOOLS_ONLY)
     # Include sub-projects.
     add_subdirectory("MarathonRecompLib")
     add_subdirectory("MarathonRecomp")
+
+    if (MARATHON_RECOMP_ENABLE_LTO)
+        if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(MarathonRecompLib PRIVATE -flto=thin)
+            target_compile_options(MarathonRecomp PRIVATE -flto=thin)
+            target_link_options(MarathonRecomp PRIVATE -flto=thin)
+        else()
+            message(WARNING "MARATHON_RECOMP_ENABLE_LTO is only supported with Clang; ignoring.")
+        endif()
+    endif()
 endif()

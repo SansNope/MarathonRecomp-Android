@@ -1,0 +1,143 @@
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index ce800a8..dae082e 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -184,6 +184,10 @@ namespace plume {
+             return DXGI_FORMAT_R8_SNORM;
+         case RenderFormat::R8_SINT:
+             return DXGI_FORMAT_R8_SINT;
++        case RenderFormat::B5G6R5_UNORM:
++            return DXGI_FORMAT_B5G6R5_UNORM;
++        case RenderFormat::B5G5R5A1_UNORM:
++            return DXGI_FORMAT_B5G5R5A1_UNORM;
+         case RenderFormat::BC1_TYPELESS:
+             return DXGI_FORMAT_BC1_TYPELESS;
+         case RenderFormat::BC1_UNORM:
+@@ -3861,6 +3865,7 @@ namespace plume {
+         capabilities.bufferDeviceAddress = true;
+         capabilities.presentWait = true;
+         capabilities.queryPools = true;
++        capabilities.packed16BitFormats = true;
+         capabilities.maxTextureSize = 16384;
+         capabilities.preferHDR = description.dedicatedVideoMemory > (512 * 1024 * 1024);
+         capabilities.samplerMirrorClampToEdge = true;
+diff --git a/plume_metal.cpp b/plume_metal.cpp
+index 3c0d10b..e7f392a 100644
+--- a/plume_metal.cpp
++++ b/plume_metal.cpp
+@@ -256,6 +256,10 @@ namespace plume {
+                     return RenderFormat::R8_SNORM;
+                 case MTL::PixelFormatR8Sint:
+                     return RenderFormat::R8_SINT;
++                case MTL::PixelFormatB5G6R5Unorm:
++                    return RenderFormat::B5G6R5_UNORM;
++                case MTL::PixelFormatBGR5A1Unorm:
++                    return RenderFormat::B5G5R5A1_UNORM;
+                 // Block compressed formats
+                 case MTL::PixelFormatBC1_RGBA:
+                     return RenderFormat::BC1_UNORM;
+@@ -401,6 +405,10 @@ namespace plume {
+                 return MTL::PixelFormatR8Snorm;
+             case RenderFormat::R8_SINT:
+                 return MTL::PixelFormatR8Sint;
++            case RenderFormat::B5G6R5_UNORM:
++                return MTL::PixelFormatB5G6R5Unorm;
++            case RenderFormat::B5G5R5A1_UNORM:
++                return MTL::PixelFormatBGR5A1Unorm;
+             // Block compressed formats
+            case RenderFormat::BC1_TYPELESS:
+                return MTL::PixelFormatBC1_RGBA;
+@@ -3844,6 +3852,7 @@ namespace plume {
+         capabilities.uma = mtl->hasUnifiedMemory();
+         capabilities.gpuUploadHeap = capabilities.uma;
+         capabilities.queryPools = timestampCounterSet != nullptr;
++        capabilities.packed16BitFormats = mtl->supportsFamily(MTL::GPUFamilyApple1);
+         capabilities.samplerMirrorClampToEdge = true;
+ 
+ #if PLUME_IOS
+diff --git a/plume_render_interface.h b/plume_render_interface.h
+index b31c6a9..55418ab 100644
+--- a/plume_render_interface.h
++++ b/plume_render_interface.h
+@@ -314,6 +314,7 @@ namespace plume {
+     struct RenderFormatSupport {
+         bool sampled = false;
+         bool linearFilter = false;
++        bool transferDst = false;
+         bool renderTarget = false;
+         bool blend = false;
+         bool depthStencil = false;
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index c293572..c31587f 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -175,6 +175,8 @@ namespace plume {
+         EAC_R11_UNORM,
+         EAC_R11G11_UNORM,
+         D24_UNORM_S8_UINT,
++        B5G6R5_UNORM,
++        B5G5R5A1_UNORM,
+         MAX
+     };
+ 
+@@ -583,6 +585,8 @@ namespace plume {
+         case RenderFormat::R16_UINT:
+         case RenderFormat::R16_SNORM:
+         case RenderFormat::R16_SINT:
++        case RenderFormat::B5G6R5_UNORM:
++        case RenderFormat::B5G5R5A1_UNORM:
+             return 2;
+         case RenderFormat::R8_TYPELESS:
+         case RenderFormat::R8_UNORM:
+@@ -678,6 +682,8 @@ namespace plume {
+         case RenderFormat::R8_UINT:
+         case RenderFormat::R8_SNORM:
+         case RenderFormat::R8_SINT:
++        case RenderFormat::B5G6R5_UNORM:
++        case RenderFormat::B5G5R5A1_UNORM:
+             return 1;
+         case RenderFormat::BC1_TYPELESS:
+         case RenderFormat::BC1_UNORM:
+@@ -1899,6 +1905,9 @@ namespace plume {
+ 
+         // Query Pools.
+         bool queryPools = false;
++
++        // 16-bit packed pixel formats (e.g. B5G6R5, B5G5R5A1).
++        bool packed16BitFormats = false;
+     };
+ 
+     struct RenderInterfaceCapabilities {
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 5075ceb..a8c8452 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -216,6 +216,12 @@ namespace plume {
+             return VK_FORMAT_R8_SNORM;
+         case RenderFormat::R8_SINT:
+             return VK_FORMAT_R8_SINT;
++        case RenderFormat::B5G6R5_UNORM:
++            // Vulkan specifies the component order in reverse.
++            return VK_FORMAT_R5G6B5_UNORM_PACK16;
++        case RenderFormat::B5G5R5A1_UNORM:
++            // Vulkan specifies the component order in reverse.
++            return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+         case RenderFormat::BC1_TYPELESS:
+             return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+         case RenderFormat::BC1_UNORM:
+@@ -5250,6 +5256,7 @@ namespace plume {
+         capabilities.preferHDR = memoryHeapSize > (512 * 1024 * 1024);
+         capabilities.dynamicDepthBias = true;
+         capabilities.queryPools = true;
++        capabilities.packed16BitFormats = true;
+         capabilities.uma = (description.type == RenderDeviceType::INTEGRATED) && hasHostVisibleDeviceLocalMemory;
+         capabilities.gpuUploadHeap = capabilities.uma;
+ 
+@@ -5556,6 +5563,7 @@ namespace plume {
+         RenderFormatSupport support;
+         support.sampled = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+         support.linearFilter = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
++        support.transferDst = (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0;
+         support.renderTarget = (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
+         support.blend = (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+         support.depthStencil = (features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;

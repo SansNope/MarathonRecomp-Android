@@ -1,0 +1,13 @@
+diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
+index ae5f576..8ac1748 100644
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -2703,7 +2703,7 @@ bool Recompiler::Recompile(const Function& fn)
+ 
+ #ifndef XENON_RECOMP_USE_ALIAS
+     println("PPC_WEAK_FUNC({}) {{", name);
+-    println("\t__imp__{}(ctx, base);", name);
++    println("\t[[clang::musttail]] return __imp__{}(ctx, base);", name);
+     println("}}\n");
+ #endif
+ 

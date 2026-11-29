@@ -169,6 +169,8 @@ extern std::unique_ptr<RenderInterface> CreateMetalInterface();
 
 using namespace plume;
 
+static std::atomic<uint64_t> g_renderBatchFlushCount{ 0 };
+
 #pragma pack(push, 1)
 struct PipelineState
 {
@@ -755,7 +757,8 @@ struct AndroidFrameDiagnostics
         if (count && end - windowStart >= std::chrono::seconds(2))
         {
             const double n = double(count);
-            LOGFN("[perf] frames={} fps={:.2f} frame_ms={:.3f} main_cpu_ms={:.3f} guest_wall_ms={:.3f} guest_cpu_ms={:.3f} render_wait_ms={:.3f} present_ms={:.3f} fence_ms={:.3f} acquire_ms={:.3f} pacing_ms={:.3f} gpu_ms={:.3f} gpu_max_ms={:.3f} cpu={} render_cpu={} mhz={} scale={:.3f} present_wait_ms={:.3f} doc_update_wall_ms={:.3f} doc_update_cpu_ms={:.3f} fps_cap={} vframe={} game_speed={:.3f} game_dt_ms={:.2f}..{:.2f} adpf={} uclamp={} render_uclamp={} waits_ms={}",
+            const uint64_t batchFlushes = g_renderBatchFlushCount.exchange(0, std::memory_order_relaxed);
+            LOGFN("[perf] frames={} fps={:.2f} frame_ms={:.3f} main_cpu_ms={:.3f} guest_wall_ms={:.3f} guest_cpu_ms={:.3f} render_wait_ms={:.3f} present_ms={:.3f} fence_ms={:.3f} acquire_ms={:.3f} pacing_ms={:.3f} gpu_ms={:.3f} gpu_max_ms={:.3f} cpu={} render_cpu={} mhz={} scale={:.3f} present_wait_ms={:.3f} doc_update_wall_ms={:.3f} doc_update_cpu_ms={:.3f} fps_cap={} vframe={} game_speed={:.3f} game_dt_ms={:.2f}..{:.2f} adpf={} uclamp={} render_uclamp={} batch_flushes={:.1f} waits_ms={}",
                 count, 1000.0 * n / frame, frame / n, cpu / n, guest / n, guestCpu / n,
                 renderWait / n, present / n, fence / n, acquire / n, pacing / n, gpu / n,
                 gpuMax, sched_getcpu(), os::android::perf::ThreadCore(os::android::hint::GetThread(os::android::hint::Role::Render)),
@@ -763,6 +766,7 @@ struct AndroidFrameDiagnostics
                 int32_t(Config::FPS), Config::FPS != 60 ? 1 : 0, 1000.0 * gameTime / frame, 1000.0 * gameDeltaMin, 1000.0 * gameDeltaMax, os::android::hint::GetStatus(),
                 os::android::thread_hints::ThreadUclamp(os::android::hint::GetThread(os::android::hint::Role::Guest)),
                 os::android::thread_hints::ThreadUclamp(os::android::hint::GetThread(os::android::hint::Role::Render)),
+                double(batchFlushes) / n,
                 os::android::waits::TakeFrameSummary(count));
             waitFrames += count;
             if (++waitWindows >= 5)
@@ -1032,6 +1036,9 @@ static const RenderBuffer* g_drawConstantBuffer;
 static bool g_stageGuestBuffers = false;
 static bool g_fastBufferUploads = false;
 static bool g_batchRenderQueue = false;
+static bool g_batchMultiDraws = false;
+static bool g_supportsB5G6R5 = true;
+static bool g_supportsB5G5R5A1 = true;
 static bool g_discardDepthCopyLoad = false;
 static bool g_useDepthTransfer = false;
 static bool g_useColorTransfer = false;
@@ -2159,8 +2166,8 @@ static void EnqueueRenderCommands(const RenderCommand* commands, size_t count)
 
 struct PresentThreadRenderBatch
 {
-    static constexpr uint32_t CAPACITY = 64;
-    static constexpr uint32_t MAX_DRAW_TAIL = 20;
+    static constexpr uint32_t CAPACITY = 256;
+    static constexpr uint32_t MAX_DRAW_TAIL = 24;
     static constexpr uint32_t FLUSH_THRESHOLD = CAPACITY - MAX_DRAW_TAIL;
 
     RenderCommand commands[CAPACITY];
@@ -2168,6 +2175,8 @@ struct PresentThreadRenderBatch
 
     RenderCommand& enqueue()
     {
+        if (count >= CAPACITY)
+            flush();
         assert(count < CAPACITY);
         return commands[count++];
     }
@@ -2178,6 +2187,7 @@ struct PresentThreadRenderBatch
             return;
 
         const uint32_t pending = std::exchange(count, 0);
+        g_renderBatchFlushCount.fetch_add(1, std::memory_order_relaxed);
         EnqueueRenderCommands(commands, pending);
     }
 };
@@ -4453,6 +4463,8 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
             { RenderFormat::D32_FLOAT, "D32F" },
             { RenderFormat::D32_FLOAT_S8_UINT, "D32F_S8" },
             { RenderFormat::D24_UNORM_S8_UINT, "D24_S8" },
+            { RenderFormat::B5G6R5_UNORM, "B5G6R5" },
+            { RenderFormat::B5G5R5A1_UNORM, "B5G5R5A1" },
         };
 
         std::string formatText;
@@ -4621,6 +4633,18 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
             LOG_WARNING("BC texture formats are unsupported by this device. Textures will be transcoded to ETC2/EAC on the CPU at load time.");
         else
             LOG_WARNING("BC texture formats are unsupported by this device. Textures will be decompressed on the CPU at load time, increasing memory usage.");
+    }
+
+    {
+        const RenderFormatSupport b5g6r5Support = g_device->getFormatSupport(RenderFormat::B5G6R5_UNORM);
+        const RenderFormatSupport b5g5r5a1Support = g_device->getFormatSupport(RenderFormat::B5G5R5A1_UNORM);
+        g_supportsB5G6R5 = b5g6r5Support.sampled && (g_backend != Backend::VULKAN || b5g6r5Support.transferDst);
+        g_supportsB5G5R5A1 = b5g5r5a1Support.sampled && (g_backend != Backend::VULKAN || b5g5r5a1Support.transferDst);
+        if (!g_supportsB5G6R5 || !g_supportsB5G5R5A1)
+        {
+            LOGF_WARNING("Packed 16-bit texture support (sampled+transferDst): B5G6R5={}, B5G5R5A1={}; missing formats will decode to RGBA8.",
+                g_supportsB5G6R5, g_supportsB5G5R5A1);
+        }
     }
 #endif
 
@@ -4867,7 +4891,11 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
         LOGF("Fast guest buffer uploads {}.", g_fastBufferUploads ? "enabled" : "disabled by fast_buffer_uploads.disabled");
 
         g_batchRenderQueue = !std::filesystem::exists(os::android::GetDataRoot() / "render_queue_batching.disabled", error);
-        LOGF("Render command queue batching {}.", g_batchRenderQueue ? "enabled" : "disabled by render_queue_batching.disabled");
+        g_batchMultiDraws = g_batchRenderQueue &&
+            !std::filesystem::exists(os::android::GetDataRoot() / "multi_draw_batching.disabled", error);
+        LOGF("Render command queue batching {} (multi-draw batching {}).",
+            g_batchRenderQueue ? "enabled" : "disabled by render_queue_batching.disabled",
+            g_batchMultiDraws ? "enabled" : "disabled");
 
         g_batchTextureUploads = g_backend == Backend::VULKAN &&
             !std::filesystem::exists(os::android::GetDataRoot() / "texture_upload_batching.disabled", error);
@@ -10362,7 +10390,8 @@ static void DrawPrimitive(GuestDevice* device, uint32_t primitiveType, uint32_t 
         cmd.drawPrimitive.startVertex = startVertex;
         cmd.drawPrimitive.primitiveCount = primitiveCount;
 
-        g_presentThreadBatch.flush();
+        if (!g_batchMultiDraws || g_presentThreadBatch.count >= PresentThreadRenderBatch::FLUSH_THRESHOLD)
+            g_presentThreadBatch.flush();
         return;
     }
 
@@ -10408,7 +10437,8 @@ static void DrawIndexedPrimitive(GuestDevice* device, uint32_t primitiveType, in
         cmd.drawIndexedPrimitive.startIndex = startIndex;
         cmd.drawIndexedPrimitive.primCount = primCount;
 
-        g_presentThreadBatch.flush();
+        if (!g_batchMultiDraws || g_presentThreadBatch.count >= PresentThreadRenderBatch::FLUSH_THRESHOLD)
+            g_presentThreadBatch.flush();
         return;
     }
 
@@ -10454,7 +10484,8 @@ static void DrawPrimitiveUP(GuestDevice* device, uint32_t primitiveType, uint32_
         cmd.drawPrimitiveUP.vertexStreamZeroSize = primitiveCount * vertexStreamZeroStride;
         cmd.drawPrimitiveUP.vertexStreamZeroStride = vertexStreamZeroStride;
 
-        g_presentThreadBatch.flush();
+        if (!g_batchMultiDraws || g_presentThreadBatch.count >= PresentThreadRenderBatch::FLUSH_THRESHOLD)
+            g_presentThreadBatch.flush();
         return;
     }
 
@@ -11151,7 +11182,7 @@ static std::thread g_renderThread([]
             }
         };
 
-        RenderCommand commands[32];
+        RenderCommand commands[PresentThreadRenderBatch::CAPACITY];
         std::vector<RenderCommand> deferredResources;
         bool recording = true; // CreateHostDevice begins the first list before the guest starts.
         bool loggedDeferredUpload = false;
@@ -11434,6 +11465,10 @@ static RenderFormat ConvertDXGIFormat(ddspp::DXGIFormat format)
         return RenderFormat::BC7_UNORM;
     case ddspp::BC7_UNORM_SRGB:
         return RenderFormat::BC7_UNORM_SRGB;
+    case ddspp::B5G6R5_UNORM:
+        return RenderFormat::B5G6R5_UNORM;
+    case ddspp::B5G5R5A1_UNORM:
+        return RenderFormat::B5G5R5A1_UNORM;
     default:
         printf("format: %x\n", format);
         assert(false && "Unsupported format from DDS.");
@@ -11696,6 +11731,49 @@ static bool IsMsaaInUse()
 #endif
 }
 
+#ifdef __ANDROID__
+static void DecodePacked16SliceToRGBA8(RenderFormat srcFormat, const uint8_t* srcSlice, uint32_t srcRowPitch,
+    uint8_t* dstSlice, uint32_t dstRowPitch, uint32_t width, uint32_t height)
+{
+    const bool is565 = srcFormat == RenderFormat::B5G6R5_UNORM;
+    for (uint32_t y = 0; y < height; y++)
+    {
+        const uint16_t* srcRow = reinterpret_cast<const uint16_t*>(srcSlice + size_t(y) * srcRowPitch);
+        uint8_t* dstRow = dstSlice + size_t(y) * dstRowPitch;
+        for (uint32_t x = 0; x < width; x++)
+        {
+            const uint16_t px = srcRow[x];
+            uint8_t r, g, b, a;
+            if (is565)
+            {
+                const uint8_t r5 = uint8_t((px >> 11) & 0x1F);
+                const uint8_t g6 = uint8_t((px >> 5) & 0x3F);
+                const uint8_t b5 = uint8_t(px & 0x1F);
+                r = uint8_t((r5 << 3) | (r5 >> 2));
+                g = uint8_t((g6 << 2) | (g6 >> 4));
+                b = uint8_t((b5 << 3) | (b5 >> 2));
+                a = 0xFF;
+            }
+            else
+            {
+                const uint8_t a1 = uint8_t((px >> 15) & 0x1);
+                const uint8_t r5 = uint8_t((px >> 10) & 0x1F);
+                const uint8_t g5 = uint8_t((px >> 5) & 0x1F);
+                const uint8_t b5 = uint8_t(px & 0x1F);
+                r = uint8_t((r5 << 3) | (r5 >> 2));
+                g = uint8_t((g5 << 3) | (g5 >> 2));
+                b = uint8_t((b5 << 3) | (b5 >> 2));
+                a = a1 ? 0xFF : 0x00;
+            }
+            dstRow[x * 4 + 0] = r;
+            dstRow[x * 4 + 1] = g;
+            dstRow[x * 4 + 2] = b;
+            dstRow[x * 4 + 3] = a;
+        }
+    }
+}
+#endif
+
 static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataSize, RenderComponentMapping componentMapping)
 {
     ddspp::Descriptor ddsDesc;
@@ -11722,6 +11800,14 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
             }
 
             desc.format = bcFallback.targetFormat;
+        }
+
+        RenderFormat srcPacked16Format = RenderFormat::UNKNOWN;
+        if ((desc.format == RenderFormat::B5G6R5_UNORM && !g_supportsB5G6R5) ||
+            (desc.format == RenderFormat::B5G5R5A1_UNORM && !g_supportsB5G5R5A1))
+        {
+            srcPacked16Format = desc.format;
+            desc.format = RenderFormat::R8G8B8A8_UNORM;
         }
 #endif
 
@@ -11797,6 +11883,11 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                     // The upload buffer holds ETC2/EAC blocks with the same 4x4 geometry.
                     slice.dstRowPitch = (((slice.width + 3) / 4) * bcFallback.targetBlockSize + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1);
                 }
+                else if (srcPacked16Format != RenderFormat::UNKNOWN)
+                {
+                    slice.dstRowPitch = (slice.width * 4 + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1);
+                    slice.dstRowCount = slice.height;
+                }
 #endif
 
                 curSrcOffset += slice.srcRowPitch * slice.rowCount * slice.depth;
@@ -11813,6 +11904,8 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                 rowWidth = slice.dstRowPitch / bcFallback.bytesPerPixel;
             else if (bcFallback.mode == BCnFallbackMode::Transcode)
                 rowWidth = slice.dstRowPitch / bcFallback.targetBlockSize * 4;
+            else if (srcPacked16Format != RenderFormat::UNKNOWN)
+                rowWidth = slice.dstRowPitch / 4;
 #endif
             return RenderBufferTextureCopyRegion { slice.dstOffset, slice.width, slice.height, slice.depth,
                 rowWidth, uint32_t(i % desc.mipLevels), uint32_t(i / desc.mipLevels) };
@@ -11961,6 +12054,25 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
 #ifdef __ANDROID__
             if (bcFallback.mode != BCnFallbackMode::None)
                 memcpy(g_ddsCopyBatch.mappedMemory + baseOffset, s_transcoded.data(), curDstOffset);
+            else if (srcPacked16Format != RenderFormat::UNKNOWN)
+            {
+                for (const auto& slice : slices)
+                {
+                    const uint8_t* srcData = data + ddsDesc.headerSize + slice.srcOffset;
+                    uint8_t* dstData = g_ddsCopyBatch.mappedMemory + baseOffset + slice.dstOffset;
+                    for (uint32_t z = 0; z < slice.depth; z++)
+                    {
+                        DecodePacked16SliceToRGBA8(
+                            srcPacked16Format,
+                            srcData + size_t(z) * slice.srcRowPitch * slice.rowCount,
+                            slice.srcRowPitch,
+                            dstData + size_t(z) * slice.dstRowPitch * slice.dstRowCount,
+                            slice.dstRowPitch,
+                            slice.width,
+                            slice.height);
+                    }
+                }
+            }
             else
 #endif
                 copyRawSlicesToStaging(g_ddsCopyBatch.mappedMemory + baseOffset);
@@ -12069,6 +12181,22 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
                                 blocksX, size_t(blocksX) * 4);
                         }
                     }
+                }
+
+                continue;
+            }
+            else if (srcPacked16Format != RenderFormat::UNKNOWN)
+            {
+                for (uint32_t z = 0; z < slice.depth; z++)
+                {
+                    DecodePacked16SliceToRGBA8(
+                        srcPacked16Format,
+                        srcData + size_t(z) * slice.srcRowPitch * slice.rowCount,
+                        slice.srcRowPitch,
+                        dstData + size_t(z) * slice.dstRowPitch * slice.dstRowCount,
+                        slice.dstRowPitch,
+                        slice.width,
+                        slice.height);
                 }
 
                 continue;

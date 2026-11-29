@@ -1,5 +1,5 @@
 diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
-index 5bf2052..ae5f576 100644
+index 5bf2052..8ac1748 100644
 --- a/XenonRecomp/recompiler.cpp
 +++ b/XenonRecomp/recompiler.cpp
 @@ -433,6 +433,24 @@ bool Recompiler::Recompile(
@@ -136,6 +136,15 @@ index 5bf2052..ae5f576 100644
  #if 0
      if (insn.opcode == nullptr || (insn.opcode->id != PPC_INST_B && insn.opcode->id != PPC_INST_BCTR && insn.opcode->id != PPC_INST_BLR))
          fmt::println("Function at {:X} ends prematurely with instruction {} at {:X}", fn.base, insn.opcode != nullptr ? insn.opcode->name : "INVALID", base - 4);
+@@ -2626,7 +2703,7 @@ bool Recompiler::Recompile(const Function& fn)
+ 
+ #ifndef XENON_RECOMP_USE_ALIAS
+     println("PPC_WEAK_FUNC({}) {{", name);
+-    println("\t__imp__{}(ctx, base);", name);
++    println("\t[[clang::musttail]] return __imp__{}(ctx, base);", name);
+     println("}}\n");
+ #endif
+ 
 diff --git a/XenonRecomp/recompiler.h b/XenonRecomp/recompiler.h
 index 8242db5..454421e 100644
 --- a/XenonRecomp/recompiler.h
