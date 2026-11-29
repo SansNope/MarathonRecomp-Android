@@ -1,58 +1,63 @@
 # MarathonRecomp-Android
 
-**An unofficial Android port of [MarathonRecomp](https://github.com/sonicnext-dev/MarathonRecomp)** — the static recompilation of the Xbox 360 version of *Sonic the Hedgehog* (2006). The game runs natively on arm64 Android phones: the original PowerPC code and Xenos shaders are recompiled to C++ and SPIR-V and rendered with Vulkan.
+MarathonRecomp-Android is an unofficial Android port of the static recompilation of *Sonic the Hedgehog* (2006) for Xbox 360. The PowerPC code and Xenos shaders are recompiled to C++ and SPIR-V, and the game runs natively on Android with Vulkan. [Original MarathonRecomp project](https://github.com/sonicnext-dev/MarathonRecomp)
 
-[Русская версия](README.ru.md) · [Building](docs/android/BUILDING.md) · [What was done and why](docs/android/TECHNICAL.md) · [Test status](docs/android/STATUS.md) · [Info / credits](INFO.md)
+[Download the latest release](https://github.com/SansNope/MarathonRecomp-Android/releases/latest) · [Русская версия](README.ru.md) · [Build guide](docs/android/BUILDING.md) · [Report an issue](https://github.com/SansNope/MarathonRecomp-Android/issues)
 
-> [!CAUTION]
-> - **This is not an official project.** It is an Android port of another project from GitHub, MarathonRecomp. It is not affiliated with the MarathonRecomp team (sonicnext-dev) or with SEGA. Please do not report Android problems to the upstream project.
-> - **No game files are included.** You need your own legally acquired copy of the Xbox 360 game, both to build and to play.
-> - **We do not promise that it works on every device.** It has been tested on a few phones (see below). Other phones, GPUs and Android versions may not work, or may work worse.
-> - MarathonRecomp itself is still in active development and is not meant for public use yet; this port inherits that state.
+**Requirements** · Android 10 (API 29) or later, an ARM64 device (`arm64-v8a`) with Vulkan, and game files extracted from your own legally acquired Xbox 360 copy.
 
-## Status
+## Latest release · v0.3.7
 
-| Device | SoC / GPU | Android | Result |
-|---|---|---|---|
-| POCO F5 | Snapdragon 7+ Gen 2 (SM7475) / Adreno 725 | 17 | Menus, HUB with events, a boss, Wave Ocean (completed), Dusty Desert. Sound, touch controls and saves work. **60 FPS** in the HUB and in levels at 60 % render scale; short drops while scenes load. |
-| Pixel 7 Pro | Google Tensor G2 (GS201) / Mali-G710 | 17 | Menus, HUB, levels, background and back (tester). v0.2.0: **45–55 FPS** in levels at 25 % render scale, **41–57 FPS** at 50 %, 60 FPS in menus (measured with the `[perf]` log); 60 FPS in levels is not reached yet. |
-| realme RMX5090 | Snapdragon 8 Elite (SM8750) / Adreno 830 | 16 | HUB with events and a level at **125 %** render scale, no errors; the tester describes the performance as excellent (not measured). The graphics artifacts seen with v0.1.6 no longer appear on v0.2.x (their cause was not determined). |
+v0.3.7 adds native ARM64 Havok MOPP raycasts, larger batches of draw commands, and launcher recommendations based on the device's CPU and GPU. The Advanced menu has three opt-in Vulkan settings. Upstream fixes include support for two packed 16-bit DDS formats and improved handling of damaged game and DLC files. [v0.3.7 release notes](docs/android/RELEASE-v0.3.7.md) · [Release history](https://github.com/SansNope/MarathonRecomp-Android/releases)
 
-**Mali-G57 GPUs** (Helio G99, Unisoc T606): the game starts and plays since v0.1.6, but slowly (GPU-bound). On a Helio G99 phone v0.2.x reaches 43–67 FPS in levels at 25 % render scale with 512 shadows; loading screens and videos flicker there (not solved yet). Recommended settings for each kind of phone are in the [v0.2.0 release notes](docs/android/RELEASE-v0.2.0.md#what-to-enable-and-for-whom).
-
-Not tested: other Adreno generations, other Mali GPUs, Xclipse and PowerVR GPUs, Android 10–15, DLC, a full playthrough, physical gamepads, long sessions on battery. Details and known issues: [docs/android/STATUS.md](docs/android/STATUS.md).
-
-## What the port adds
-
-- **Android build** of MarathonRecomp with the NDK (arm64-v8a, Android 10+), SDL3, FFmpeg with the Xbox 360 XMA decoder, and Vulkan through Plume.
-- **Launcher** in the style of the 2006 menus: installs the game from a ZIP or a folder, picks the storage, Vulkan driver and render mode, touch-control options and layout editor, opens logs and saves, and shows the [Info](INFO.md) window. English and Russian (follows the system language).
-- **Vulkan drivers:** bundled Mesa Turnip builds for Adreno (selected automatically) and import of your own driver (`.so` or AdrenoTools/ExynosTools `.zip`), with automatic fallback after a failed driver start.
-- **Experimental Mali / PowerVR support** (from UnleashedRecomp-Android): system Vulkan driver, BC textures converted to ETC2/EAC on load.
-- **On-screen touch controls** with a layout editor.
-- **Android-specific performance work:** swap-chain pre-rotation (no extra GPU composition by the system), game, render and worker threads kept off the little CPU cores when the SoC has them, a tested set of XenonRecomp optimizations including merged FPU rounding-mode switches, tile-friendly Vulkan render passes, shader pipeline and transcoded-texture caches on disk, render-scale handling that keeps the HUD at native resolution.
-- **Diagnostics:** `log.txt` with device info and a crash report; optional performance overlay, per-frame timing, CPU profiler and per-render-pass GPU timing.
-
-How and why each part was done: [docs/android/TECHNICAL.md](docs/android/TECHNICAL.md).
+**Wave Ocean workaround.** If Tails falls short after a launch ring with Unlocked FPS, set the game to 60 FPS for that section.
 
 ## Playing
 
-1. Download the APK from [GitHub Releases](https://github.com/SansNope/MarathonRecomp-Android/releases/latest), or [build it yourself](docs/android/BUILDING.md), and install it. Release notes: [v0.3.7](docs/android/RELEASE-v0.3.7.md), [v0.3.6](docs/android/RELEASE-v0.3.6.md), [v0.3.5.1 Hotfix](docs/android/RELEASE-v0.3.5.1.md), [v0.3.5](docs/android/RELEASE-v0.3.5.md), [v0.3.4.1 Hotfix](docs/android/RELEASE-v0.3.4.1.md), [v0.3.4](docs/android/RELEASE-v0.3.4.md), [v0.3.3](docs/android/RELEASE-v0.3.3.md), [v0.3.2.2](docs/android/RELEASE-v0.3.2.2.md), [v0.3.2.1](docs/android/RELEASE-v0.3.2.1.md), [v0.3.2](docs/android/RELEASE-v0.3.2.md), [v0.3.1](docs/android/RELEASE-v0.3.1.md), [v0.3.0](docs/android/RELEASE-v0.3.0.md), [v0.2.9](docs/android/RELEASE-v0.2.9.md), [v0.2.8](docs/android/RELEASE-v0.2.8.md), [v0.2.7](docs/android/RELEASE-v0.2.7.md), [v0.2.6](docs/android/RELEASE-v0.2.6.md), [v0.2.5](docs/android/RELEASE-v0.2.5.md), [v0.2.4](docs/android/RELEASE-v0.2.4.md), [v0.2.3](docs/android/RELEASE-v0.2.3.md), [v0.2.2](docs/android/RELEASE-v0.2.2.md), [v0.2.1](docs/android/RELEASE-v0.2.1.md), [v0.2.0](docs/android/RELEASE-v0.2.0.md), [v0.1.6](docs/android/RELEASE-v0.1.6.md), [v0.1.5](docs/android/RELEASE-v0.1.5.md), [v0.1.0](docs/android/RELEASE-v0.1.0.md).
-2. Copy the game folder of your Xbox 360 copy to the phone and choose **Game files → Install game / DLC (.zip / folder)** in the launcher. The launcher shows when the game is ready and how many DLC packs were found.
-3. Press **Launch game**. On Adreno GPUs keep the driver on **Auto (recommended)** unless you know you need another one.
+1. Download and install the APK whose name ends in `-arm64-v8a.apk`. [Latest release](https://github.com/SansNope/MarathonRecomp-Android/releases/latest)
+2. Open **Marathon Recompiled → Game files → Install game / DLC (.zip / folder)**. Select the extracted Xbox 360 game folder containing `default.xex` and `xenon/`, or a ZIP of those files. The launcher shows **Game ready** when the required files are in place.
+3. Apply **Recommended settings** and leave the Vulkan driver on **Auto (recommended)** to start. Select **Launch game**.
+4. If you suspect missing or damaged game data, run **Game files → Verify game files** to check the base game and installed DLC.
+
+## Compatibility and testing
+
+Compatibility and performance depend on the GPU and Vulkan driver. Gameplay testing of the final v0.3.7 APK is pending. The table shows results from earlier versions.
+
+| Device | GPU | Gameplay checked |
+|---|---|---|
+| POCO F5 | Adreno 725 | Wave Ocean tested at 60 FPS and with Unlocked selected on v0.3.6. Earlier runs also covered the hub and Dusty Desert. |
+| Infinix X6886 | Mali-G57 MC2 | A tester confirmed that v0.3.4.1 restored Sonic's model in Act Trial and the stage scenery. |
+| Pixel 7 Pro | Mali-G710 | A tester reached the hub and stages on v0.2.0 development builds. |
+| realme RMX5090 | Adreno 830 | A tester played the hub and a stage on v0.2.x and confirmed that the game resumed from the background. |
+
+See device notes and measurements for earlier versions. [Test status](docs/android/STATUS.md)
+
+## What the port adds
+
+- **Graphics and drivers.** Bundled Mesa Turnip builds for Adreno, custom driver import (`.so` or supported `.zip`), and a system driver fallback. The experimental path for GPUs such as Mali and PowerVR converts BC textures to ETC2/EAC when needed. Graphics settings include render scale, low graphics, and world shadow quality.
+- **Touch controls.** Analog left stick, separate D-pad, and a layout editor for on-screen controls.
+- **Shared saves.** Store progress and achievements in the shared `Android/media` folder for use with sync apps. [Shared save setup](docs/android/RELEASE-v0.3.2.2.md)
+- **Optional gameplay patches.** Enable Rail Switching, Improved Spindash, or Improved Mach Speed under **Options → Game Settings**. [v0.3.2 notes](docs/android/RELEASE-v0.3.2.md) · [v0.3.2.1 notes](docs/android/RELEASE-v0.3.2.1.md)
+- **Android rendering and diagnostics.** Vulkan through Plume, disk caches for pipelines and converted textures, and optional FPS, CPU and GPU measurements. [Technical notes](docs/android/TECHNICAL.md)
+
+## Reporting a problem
+
+Reproduce the problem, then use **Advanced → Share log** in the launcher to export diagnostics. Attach the log to an issue in this repository and include the device model, Android version, app version, Vulkan driver and steps to reproduce. [Android issue tracker](https://github.com/SansNope/MarathonRecomp-Android/issues)
 
 ## Building
 
-Windows 10/11 x64 with PowerShell, Android SDK/NDK 29, JDK 17, CMake, Ninja, LLVM (clang-cl) and the MSVC build tools. In short:
+The build scripts use Windows 10/11 x64 with PowerShell, Android SDK, NDK 29, JDK 17, CMake, Ninja, LLVM (`clang-cl`) and the MSVC build tools.
 
 ```powershell
-git clone --recurse-submodules <this repository>
+git clone --recurse-submodules https://github.com/SansNope/MarathonRecomp-Android.git
+cd MarathonRecomp-Android
 copy android\local.paths.example.json android\local.paths.json   # then edit the paths
 # copy default.xex, shader.arc and shader_lt.arc from your game into MarathonRecompLib\private\
 .\android\scripts\Prepare-Dependencies.ps1
 .\android\scripts\Build-All.ps1
 ```
 
-The APK ends up in `out\artifacts\`. Full instructions, requirements and troubleshooting: [docs/android/BUILDING.md](docs/android/BUILDING.md).
+The debug APK is written to `out\artifacts\`. [Full build instructions](docs/android/BUILDING.md)
 
 ## Repository layout
 
@@ -61,7 +66,7 @@ The APK ends up in `out\artifacts\`. Full instructions, requirements and trouble
 | `MarathonRecomp/`, `MarathonRecompLib/`, `thirdparty/`, `tools/` | MarathonRecomp sources with the Android changes (Android code mostly in `MarathonRecomp/os/android/` and `MarathonRecomp/ui/touch_controls.*`). |
 | `android-apk/` | Gradle project: launcher, game activity, documents provider, icon. |
 | `android/scripts/` | Build scripts (PowerShell). |
-| `android/patches/plume/` | Android changes for the `thirdparty/plume` submodule, applied by `Prepare-Dependencies.ps1`. |
+| `android/patches/` | Android patches for Plume, XenonRecomp and XenosRecomp, applied by `Prepare-Dependencies.ps1`. |
 | `android/turnip-drivers/` | Bundled Vulkan drivers (prebuilt Mesa Turnip, see its README and `SHA256SUMS`). |
 | `android/vcpkg-triplets/` | vcpkg triplets for Android and the clang-cl host. |
 | `docs/android/` | Building, technical notes, test status. |
