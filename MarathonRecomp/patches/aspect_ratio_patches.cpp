@@ -1373,6 +1373,10 @@ PPC_FUNC(sub_82352220)
 PPC_FUNC_IMPL(__imp__sub_8264CC90);
 PPC_FUNC(sub_8264CC90)
 {
+#ifdef __ANDROID__
+    static const bool reported = [] { LOGN("[startup] First movie draw"); return true; }();
+    (void)reported;
+#endif
     auto pMovieObjectWmv = (Sonicteam::MovieObjectWmv*)(base + ctx.r3.u32);
 
     static XXH64_hash_t s_movieNameHash{};

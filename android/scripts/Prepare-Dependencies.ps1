@@ -72,10 +72,12 @@ if (-not $SkipPlume) {
         'android\patches\plume\0003-upgrade-v0.3.3.patch',
         'android\patches\plume\0002-upgrade-v0.3.2.2.patch',
         'android\patches\plume\0004-upgrade-v0.3.4.1.patch',
-        'android\patches\plume\0005-upgrade-v0.3.7.patch'
+        'android\patches\plume\0005-upgrade-v0.3.7.patch',
+        'android\patches\plume\0006-upgrade-v0.3.8.patch'
     )
     Apply-SubmodulePatch 'tools\XenonRecomp' 'android\patches\xenonrecomp\0001-merge-rounding-overrides.patch' @(
-        'android\patches\xenonrecomp\0002-upgrade-v0.3.7.patch'
+        'android\patches\xenonrecomp\0002-upgrade-v0.3.7.patch',
+        'android\patches\xenonrecomp\0003-upgrade-v0.3.8.patch'
     )
     Apply-SubmodulePatch 'tools\XenosRecomp' 'android\patches\xenosrecomp\0001-android-shader-variants.patch' @(
         'android\patches\xenosrecomp\0002-upgrade-v0.3.3.patch',

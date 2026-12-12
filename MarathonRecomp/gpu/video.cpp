@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <decompressor.h>
 #include <kernel/function.h>
 #include <kernel/heap.h>
@@ -362,6 +363,7 @@ struct Profiler
 
 static double g_applicationValues[PROFILER_VALUE_COUNT];
 static Profiler g_gpuFrameProfiler;
+static bool g_gpuTimestampsEnabled = false;
 static Profiler g_presentProfiler;
 static Profiler g_frameFenceProfiler;
 static Profiler g_presentWaitProfiler;
@@ -760,8 +762,8 @@ struct AndroidFrameDiagnostics
             const uint64_t batchFlushes = g_renderBatchFlushCount.exchange(0, std::memory_order_relaxed);
             LOGFN("[perf] frames={} fps={:.2f} frame_ms={:.3f} main_cpu_ms={:.3f} guest_wall_ms={:.3f} guest_cpu_ms={:.3f} render_wait_ms={:.3f} present_ms={:.3f} fence_ms={:.3f} acquire_ms={:.3f} pacing_ms={:.3f} gpu_ms={:.3f} gpu_max_ms={:.3f} cpu={} render_cpu={} mhz={} scale={:.3f} present_wait_ms={:.3f} doc_update_wall_ms={:.3f} doc_update_cpu_ms={:.3f} fps_cap={} vframe={} game_speed={:.3f} game_dt_ms={:.2f}..{:.2f} adpf={} uclamp={} render_uclamp={} batch_flushes={:.1f} waits_ms={}",
                 count, 1000.0 * n / frame, frame / n, cpu / n, guest / n, guestCpu / n,
-                renderWait / n, present / n, fence / n, acquire / n, pacing / n, gpu / n,
-                gpuMax, sched_getcpu(), os::android::perf::ThreadCore(os::android::hint::GetThread(os::android::hint::Role::Render)),
+                renderWait / n, present / n, fence / n, acquire / n, pacing / n, g_gpuTimestampsEnabled ? gpu / n : -1.0,
+                g_gpuTimestampsEnabled ? gpuMax : -1.0, sched_getcpu(), os::android::perf::ThreadCore(os::android::hint::GetThread(os::android::hint::Role::Render)),
                 os::android::perf::ClusterClocks(), float(Config::ResolutionScale), presentWait / n, updateWall / n, updateCpu / n,
                 int32_t(Config::FPS), Config::FPS != 60 ? 1 : 0, 1000.0 * gameTime / frame, 1000.0 * gameDeltaMin, 1000.0 * gameDeltaMax, os::android::hint::GetStatus(),
                 os::android::thread_hints::ThreadUclamp(os::android::hint::GetThread(os::android::hint::Role::Guest)),
@@ -861,9 +863,10 @@ struct AndroidFrameRateSummary
         {
             const double n = double(frames);
             const int32_t cap = Config::FPS;
-            LOGFN("[fps] {:.0f} s: {} frames, {:.1f} FPS, frame {:.2f} ms (worst {:.1f}), {} over 100 ms, {} over 1 s; GPU {:.2f} ms (max {:.1f}); scale {:.2f}, cap {}.",
+            LOGFN("[fps] {:.0f} s: {} frames, {:.1f} FPS, frame {:.2f} ms (worst {:.1f}), {} over 100 ms, {} over 1 s; GPU {}; scale {:.2f}, cap {}.",
                 std::chrono::duration<double>(now - windowStart).count(), frames, 1000.0 * n / frameSum, frameSum / n, frameMax,
-                slowFrames, longFrames, gpuSum / n, gpuMax, float(Config::ResolutionScale),
+                slowFrames, longFrames, g_gpuTimestampsEnabled ?
+                    fmt::format("{:.2f} ms (max {:.1f})", gpuSum / n, gpuMax) : std::string("n/a"), float(Config::ResolutionScale),
                 cap >= FPS_MAX ? std::string("off") : std::to_string(cap));
         }
 
@@ -3556,6 +3559,30 @@ static DdsCopyBatch g_ddsCopyBatch;
 static uint64_t g_nextCopyBatchId = 0;
 static std::vector<std::unique_ptr<RenderBuffer>> g_retainedFaultedCopyBuffers;
 
+// Never wait on a fence or present a semaphore from a rejected submission.
+// Terminating the game process avoids running teardown on a faulted GPU while
+// other threads hold queue locks. The launcher can start a clean session.
+static void CheckSubmission(RenderSubmitResult result, const char* operation)
+{
+    if (result == RenderSubmitResult::Submitted)
+        return;
+
+    const char* reason = result == RenderSubmitResult::HostMemory ? "VK_ERROR_OUT_OF_HOST_MEMORY" :
+        result == RenderSubmitResult::DeviceMemory ? "VK_ERROR_OUT_OF_DEVICE_MEMORY" :
+        result == RenderSubmitResult::DeviceLost ? "VK_ERROR_DEVICE_LOST" : "unknown submit error";
+    LOGF_ERROR("GPU submission failed during {}: {}. Stopping before fence wait or present.", operation, reason);
+    std::_Exit(1);
+}
+
+static void WaitForGraphicsFence(RenderCommandFence* fence, const char* operation)
+{
+    if (!g_queue->waitForCommandFence(fence))
+    {
+        LOGF_ERROR("GPU fence wait/reset failed during {}. Stopping before command buffer reuse.", operation);
+        std::_Exit(1);
+    }
+}
+
 // Caller must hold g_copyMutex.
 static bool FlushDdsCopyBatchLocked()
 {
@@ -3567,7 +3594,7 @@ static bool FlushDdsCopyBatchLocked()
         batch.upload.buffer->unmap();
 
     g_copyCommandList->end();
-    g_copyQueue->executeCommandLists(g_copyCommandList.get(), g_copyCommandFence.get());
+    CheckSubmission(g_copyQueue->executeCommandLists(g_copyCommandList.get(), g_copyCommandFence.get()), "DDS batch");
     const bool fenceCompleted = g_copyQueue->waitForCommandFence(g_copyCommandFence.get());
 
 #ifdef __ANDROID__
@@ -3605,7 +3632,7 @@ static bool ExecuteCopyCommandList(const T& function)
     g_copyCommandList->begin();
     function();
     g_copyCommandList->end();
-    g_copyQueue->executeCommandLists(g_copyCommandList.get(), g_copyCommandFence.get());
+    CheckSubmission(g_copyQueue->executeCommandLists(g_copyCommandList.get(), g_copyCommandFence.get()), "resource copy");
     const bool fenceCompleted = g_copyQueue->waitForCommandFence(g_copyCommandFence.get());
     if (!fenceCompleted)
     {
@@ -3916,6 +3943,7 @@ static void CheckSwapChain()
 
             if (!g_swapChain->recreateSurface(currentNativeWindow))
             {
+                g_androidSurfaceNeedsRecreate = true;
                 g_androidSwapchainRetryAfterMs = nowMs + 500;
                 LOG_WARNING("Vulkan surface recreation failed; retrying shortly.");
                 goto skipResizeAttempt;
@@ -3956,11 +3984,6 @@ skipResizeAttempt:
 #endif
     if (g_swapChainValid)
     {
-#ifdef __ANDROID__
-        // Idempotent after success; covers a deferred initial swapchain and retries a
-        // marker removal that failed on a transient storage error.
-        AndroidMarkVulkanStartupSuccessful();
-#endif
         g_swapChainAcquireProfiler.Begin();
         g_swapChainValid = g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
         g_swapChainAcquireProfiler.End();
@@ -4047,8 +4070,11 @@ static void BeginCommandList()
     auto& commandList = g_commandLists[g_frame];
 
     commandList->begin();
-    commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
-    commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
+    if (const auto& queries = g_queryPools[g_frame])
+    {
+        commandList->resetQueryPool(queries.get(), 0, NUM_QUERIES);
+        commandList->writeTimestamp(queries.get(), 0);
+    }
 #ifdef __ANDROID__
     g_imGuiFrameStats[g_frame] = {};
     g_drawConstantFrameStats[g_frame] = {};
@@ -4184,6 +4210,11 @@ static void LoadPipelineCache()
 {
     std::error_code error;
     const auto& root = os::android::GetDataRoot();
+    if (Config::s_safeGraphics)
+    {
+        LOG("Pipeline cache: skipped for safe graphics.");
+        return;
+    }
     if (std::filesystem::exists(root / "pipeline_cache.disabled", error))
     {
         LOG("Pipeline cache: disabled by pipeline_cache.disabled.");
@@ -4707,7 +4738,7 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
     }
 
     std::error_code depthFormatMarkerError;
-    const bool testPackedDepth = std::filesystem::exists(os::android::GetDataRoot() / "depth_d24s8.enabled", depthFormatMarkerError);
+    const bool testPackedDepth = !Config::s_safeGraphics && std::filesystem::exists(os::android::GetDataRoot() / "depth_d24s8.enabled", depthFormatMarkerError);
     const bool hasFloatDepth = (depthSampleCount & RenderSampleCount::COUNT_1) != 0;
     if (testPackedDepth || !hasFloatDepth)
     {
@@ -4760,11 +4791,34 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
     for (auto& commandFence : g_commandFences)
         commandFence = g_device->createCommandFence();
 
+    g_gpuTimestampsEnabled = g_capabilities.timestampValidBits != 0;
+#ifdef __ANDROID__
+    std::error_code timestampError;
+    if (std::filesystem::exists(os::android::GetDataRoot() / "gpu_timestamps.disabled", timestampError))
+        g_gpuTimestampsEnabled = false;
+#endif
     for (auto& queryPool : g_queryPools)
-        queryPool = g_device->createQueryPool(NUM_QUERIES);
+    {
+        queryPool.reset();
+        if (g_gpuTimestampsEnabled)
+        {
+            queryPool = g_device->createQueryPool(NUM_QUERIES);
+            if (!queryPool || queryPool->getCount() != NUM_QUERIES)
+                g_gpuTimestampsEnabled = false;
+        }
+    }
+    if (!g_gpuTimestampsEnabled)
+    {
+        for (auto& queryPool : g_queryPools)
+            queryPool.reset();
+        LOG_WARNING("GPU timing unavailable. FPS and CPU timing remain active, gpu_ms=-1.");
+    }
 
 #ifdef __ANDROID__
-    if (g_backend == Backend::VULKAN && os::android::perf::IsCaptureRequested())
+    LOGF("GPU timestamps: validBits={}, enabled={}.", g_capabilities.timestampValidBits, g_gpuTimestampsEnabled);
+    for (auto& queryPool : g_passQueryPools)
+        queryPool.reset();
+    if (g_gpuTimestampsEnabled && g_backend == Backend::VULKAN && os::android::perf::IsCaptureRequested())
     {
         for (auto& queryPool : g_passQueryPools)
         {
@@ -4840,7 +4894,7 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
 
 #ifdef __ANDROID__
     std::error_code outputScaleError;
-    if (std::filesystem::is_regular_file(os::android::GetDataRoot() / "reduced_output.enabled", outputScaleError))
+    if (Config::s_safeGraphics || std::filesystem::is_regular_file(os::android::GetDataRoot() / "reduced_output.enabled", outputScaleError))
         swapChainDesc.outputScalePercent = 75;
     LOGF("[graphics] Low graphics: {}, requested output: {}%, shadows: {}, reflections: {}, radial blur: {}, anisotropy: {}x.",
         Config::IsLowGraphicsEnabled(), swapChainDesc.outputScalePercent,
@@ -4918,16 +4972,16 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
         g_discardDepthCopyLoad = !disabled && !depthCopyDiscardDisabled;
         LOGF("Full depth copy discards previous depth: {}.", g_discardDepthCopyLoad);
 
-        g_useDepthTransfer = std::filesystem::exists(os::android::GetDataRoot() / "depth_copy_transfer.enabled", error);
+        g_useDepthTransfer = !Config::s_safeGraphics && std::filesystem::exists(os::android::GetDataRoot() / "depth_copy_transfer.enabled", error);
         if (g_useDepthTransfer)
             LOG("Depth-only Vulkan transfers enabled by depth_copy_transfer.enabled.");
 
-        g_useColorTransfer = std::filesystem::exists(os::android::GetDataRoot() / "color_copy_transfer.enabled", error);
+        g_useColorTransfer = !Config::s_safeGraphics && std::filesystem::exists(os::android::GetDataRoot() / "color_copy_transfer.enabled", error);
         if (g_useColorTransfer)
             LOG("Color Vulkan transfers enabled by color_copy_transfer.enabled.");
 
         g_mergeDepthCopyClears = g_backend == Backend::VULKAN && !disabled && !g_useDepthTransfer &&
-            std::filesystem::exists(os::android::GetDataRoot() / "depth_copy_clear_merge.enabled", error);
+            !Config::s_safeGraphics && std::filesystem::exists(os::android::GetDataRoot() / "depth_copy_clear_merge.enabled", error);
         if (g_mergeDepthCopyClears)
             LOG("Merging full clears across independent depth copies.");
 
@@ -4944,13 +4998,6 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
 #endif
 
     g_swapChainValid = !g_swapChain->needsResize();
-
-#ifdef __ANDROID__
-    // A custom loader reaching dlopen/device creation is not sufficient: only a usable WSI
-    // swapchain proves that Vulkan startup completed (see os/android/vulkan_driver_android.cpp).
-    if (g_swapChainValid)
-        AndroidMarkVulkanStartupSuccessful();
-#endif
 
     for (auto& acquireSemaphore : g_acquireSemaphores)
         acquireSemaphore = g_device->createCommandSemaphore();
@@ -5240,6 +5287,7 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
         LOG_ERROR("Required Vulkan pipelines failed; see the errors above.");
         return false;
     }
+    LOG("[startup] Required Vulkan pipelines ready");
 #endif
 
     // NOTE: We initially allocate this on host memory to make the installer work, even if the 4 GB memory allocation fails.
@@ -5283,7 +5331,7 @@ void Video::WaitForGPU()
     {
         if (g_commandListStates[i])
         {
-            g_queue->waitForCommandFence(g_commandFences[i].get());
+            WaitForGraphicsFence(g_commandFences[i].get(), "drain frame");
             g_commandListStates[i] = false;
         }
     }
@@ -5291,8 +5339,8 @@ void Video::WaitForGPU()
     // Execute an empty command list and wait for it to end to guarantee that any remaining presentation has finished.
     g_waitCommandList->begin();
     g_waitCommandList->end();
-    g_queue->executeCommandLists(g_waitCommandList.get(), g_waitCommandFence.get());
-    g_queue->waitForCommandFence(g_waitCommandFence.get());
+    CheckSubmission(g_queue->executeCommandLists(g_waitCommandList.get(), g_waitCommandFence.get()), "queue drain");
+    WaitForGraphicsFence(g_waitCommandFence.get(), "queue drain");
 }
 
 static uint32_t getSetAddress(uint32_t base, int index) {
@@ -5832,7 +5880,8 @@ static void DrawProfiler()
                 ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 20.0);
                 ImPlot::SetupAxis(ImAxis_Y1, "ms", ImPlotAxisFlags_None);
                 ImPlot::PlotLine<double>("Application", g_applicationValues, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
-                ImPlot::PlotLine<double>("GPU Frame", g_gpuFrameProfiler.values, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
+                if (g_gpuTimestampsEnabled)
+                    ImPlot::PlotLine<double>("GPU Frame", g_gpuFrameProfiler.values, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
                 ImPlot::PlotLine<double>("Present", g_presentProfiler.values, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
                 ImPlot::PlotLine<double>("Present Wait", g_presentWaitProfiler.values, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
                 ImPlot::PlotLine<double>("Frame Fence", g_frameFenceProfiler.values, PROFILER_VALUE_COUNT, 1.0, 0.0, ImPlotLineFlags_None, g_profilerValueIndex);
@@ -5872,7 +5921,8 @@ static void DrawProfiler()
 
                 // -------- Name ---------------- Current Time --------------------------- Average Time -------- Current FPS ----------------------------- Average FPS ---------- //
                 drawPerfRow("Application",        App::s_deltaTime * 1000.0,               applicationAvg, true, 1.0 / App::s_deltaTime,                   1000.0 / applicationAvg);
-                drawPerfRow("GPU Frame",          g_gpuFrameProfiler.value.load(),         gpuFrameAvg,    true, 1000.0 / g_gpuFrameProfiler.value.load(), 1000.0 / gpuFrameAvg   );
+                if (g_gpuTimestampsEnabled)
+                    drawPerfRow("GPU Frame",          g_gpuFrameProfiler.value.load(),         gpuFrameAvg,    true, 1000.0 / g_gpuFrameProfiler.value.load(), 1000.0 / gpuFrameAvg   );
                 drawPerfRow("Present",            g_presentProfiler.value.load(),          presentAvg,     true, 1000.0 / g_presentProfiler.value.load(),  1000.0 / presentAvg    );
                 drawPerfRow("Present Wait",       g_presentWaitProfiler.value.load(),      presentWaitAvg                                                                         );
                 drawPerfRow("Frame Fence",        g_frameFenceProfiler.value.load(),       frameFenceAvg                                                                          );
@@ -6121,7 +6171,7 @@ static void DrawAndroidOverlay()
     lines.push_back(fmt::format("FPS {:.1f}   {:.1f} ms (worst {:.1f})   cap {}", fps, frameMs, worstMs,
         cap >= FPS_MAX ? std::string("off") : std::to_string(cap)));
 
-    std::string gpu = fmt::format("GPU {:.1f} ms (~{:.0f}% of frame)", gpuMs, frameMs > 0.0 ? std::min(100.0, 100.0 * gpuMs / frameMs) : 0.0);
+    std::string gpu = !g_gpuTimestampsEnabled ? "GPU n/a" : fmt::format("GPU {:.1f} ms (~{:.0f}% of frame)", gpuMs, frameMs > 0.0 ? std::min(100.0, 100.0 * gpuMs / frameMs) : 0.0);
     if (stats.gpuBusyPercent >= 0)
         gpu += fmt::format("   busy {}%", stats.gpuBusyPercent);
     lines.push_back(gpu);
@@ -6733,6 +6783,8 @@ void Video::Present()
         g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
 #ifdef __ANDROID__
         if (diagnostics.enabled) perfPresent = AndroidFrameDiagnostics::Milliseconds(perfMark, AndroidFrameDiagnostics::Clock::now());
+        if (g_swapChainValid)
+            AndroidMarkVulkanStartupSuccessful();
 #endif
     }
 
@@ -6752,7 +6804,7 @@ void Video::Present()
         if (diagnostics.enabled) perfMark = AndroidFrameDiagnostics::Clock::now();
         const int64_t fenceStart = HintNowNs();
 #endif
-        const bool fenceCompleted = g_queue->waitForCommandFence(g_commandFences[g_frame].get());
+        WaitForGraphicsFence(g_commandFences[g_frame].get(), "frame");
 #ifdef __ANDROID__
         hintFenceNs = HintNowNs() - fenceStart;
         if (diagnostics.enabled) perfFence = AndroidFrameDiagnostics::Milliseconds(perfMark, AndroidFrameDiagnostics::Clock::now());
@@ -6762,7 +6814,7 @@ void Video::Present()
 
         // The fence covers both the frame timestamps and the commands which wrote the pass queries.
         auto& frameQueryPool = g_queryPools[g_frame];
-        bool frameTimesAvailable = fenceCompleted;
+        bool frameTimesAvailable = frameQueryPool != nullptr;
         if (frameTimesAvailable)
         {
             if (g_backend == Backend::VULKAN)
@@ -6770,8 +6822,8 @@ void Video::Present()
             else
                 frameQueryPool->queryResults();
         }
-        const uint64_t* frameTimestamps = frameQueryPool->getResults();
-        if (frameTimesAvailable && frameTimestamps[1] >= frameTimestamps[0])
+        const uint64_t* frameTimestamps = frameTimesAvailable ? frameQueryPool->getResults() : nullptr;
+        if (frameTimestamps && frameTimestamps[1] >= frameTimestamps[0])
         {
             g_gpuFrameProfiler.Set(double(frameTimestamps[1] - frameTimestamps[0]) / 1e6);
 #ifdef __ANDROID__
@@ -7540,7 +7592,8 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     if (g_passQueryPools[g_frame] != nullptr)
         commandList->setRenderPassTimestamps(nullptr, 0, 0);
 #endif
-    commandList->writeTimestamp(g_queryPools[g_frame].get(), 1);
+    if (const auto& queries = g_queryPools[g_frame])
+        commandList->writeTimestamp(queries.get(), 1);
     commandList->end();
 
     if (g_swapChainValid)
@@ -7549,15 +7602,15 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
         RenderCommandSemaphore *waitSemaphores[] = { g_acquireSemaphores[g_frame].get() };
         RenderCommandSemaphore *signalSemaphores[] = { g_renderSemaphores[g_backBufferIndex].get() };
 
-        g_queue->executeCommandLists(
+        CheckSubmission(g_queue->executeCommandLists(
             commandLists, std::size(commandLists),
             waitSemaphores, std::size(waitSemaphores),
             signalSemaphores, std::size(signalSemaphores),
-            g_commandFences[g_frame].get());
+            g_commandFences[g_frame].get()), "frame with present");
     }
     else
     {
-        g_queue->executeCommandLists(commandList.get(), g_commandFences[g_frame].get());
+        CheckSubmission(g_queue->executeCommandLists(commandList.get(), g_commandFences[g_frame].get()), "offscreen frame");
     }
 
 #ifdef __ANDROID__
@@ -7724,8 +7777,8 @@ static void DiscardTexture(GuestBaseTexture* texture, RenderTextureLayout layout
         g_discardCommandList->discardTexture(texture->texture);
         g_discardCommandList->end();
 
-        g_queue->executeCommandLists(g_discardCommandList.get(), g_discardCommandFence.get());
-        g_queue->waitForCommandFence(g_discardCommandFence.get());
+        CheckSubmission(g_queue->executeCommandLists(g_discardCommandList.get(), g_discardCommandFence.get()), "discard");
+        WaitForGraphicsFence(g_discardCommandFence.get(), "discard");
     }
 }
 
@@ -12395,9 +12448,9 @@ static void DiffPatchTexture(GuestTexture& texture, uint8_t* data, uint32_t data
     }
 }
 
-static void MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t dataSize)
+static bool MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t dataSize)
 {
-    if (data != nullptr)
+    if (pictureData && data && dataSize)
     {
         GuestTexture texture(ResourceType::Texture);
 
@@ -12409,11 +12462,21 @@ static void MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t
 #endif
             DiffPatchTexture(texture, data, dataSize);
 
-            pictureData->texture = g_memory.MapVirtual(g_userHeap.AllocPhysical<GuestTexture>(std::move(texture)));
-            pictureData->width = texture.width;
-            pictureData->height = texture.height;
+            void* storage = g_userHeap.TryAllocPhysical(sizeof(GuestTexture), alignof(GuestTexture));
+            if (!storage)
+            {
+                LOG_ERROR("MakePictureData: guest physical heap exhausted.");
+                return false;
+            }
+            auto* stored = new (storage) GuestTexture(std::move(texture));
+            pictureData->texture = g_memory.MapVirtual(stored);
+            pictureData->width = stored->width;
+            pictureData->height = stored->height;
+            return true;
         }
     }
+
+    return false;
 }
 
 void IndexBufferLengthMidAsmHook(PPCRegister& r3)

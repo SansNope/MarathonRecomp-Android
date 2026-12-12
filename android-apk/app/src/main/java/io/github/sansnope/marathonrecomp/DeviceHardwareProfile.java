@@ -204,7 +204,8 @@ public final class DeviceHardwareProfile {
 
     private static String recommendDriver(GpuFamily family, int adrenoNumber) {
         if (family == GpuFamily.ADRENO) {
-            if (adrenoNumber >= 800) return "Adreno8xx";
+            // Native Auto owns the SM8750 allowlist and honors an imported driver.
+            // A GPU number alone cannot validate a specific Turnip build.
             if (adrenoNumber == 710) return "Vauzi710";
             return "Auto";
         }
@@ -291,7 +292,7 @@ public final class DeviceHardwareProfile {
             if (r.contains("g710") || r.contains("g615") || r.contains("g610") || r.contains("g78") || r.contains("g77")) {
                 return Tier.MID;
             }
-            if (r.contains("g52") || r.contains("g57") || r.contains("g68") || r.contains("g31") || r.contains("t")) {
+            if (r.contains("g52") || r.contains("g57") || r.contains("g68") || r.contains("g31") || r.contains("mali-t")) {
                 return Tier.LOW;
             }
         } else if (family == GpuFamily.POWERVR) {

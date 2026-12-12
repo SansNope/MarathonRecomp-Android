@@ -466,6 +466,7 @@ public final class MarathonLauncherActivity extends Activity {
         section.addView(diagnosticsStatus);
         buttonGrid(section,
             button(R.string.launcher_recommended, view -> applyRecommended()),
+            button(R.string.launcher_safe_graphics, view -> confirmSafeGraphics()),
             button(R.string.launcher_share_logs, view -> shareLogs()),
             button(R.string.launcher_open_logs, view -> openFiles("transfer")));
     }
@@ -501,6 +502,7 @@ public final class MarathonLauncherActivity extends Activity {
             && !readFirstLine(new File(getFilesDir(), "turnip/last_imported_driver.txt")).isEmpty();
         if (!keepImported) {
             select(driverSpinner, hardwareProfile.recommendedDriver, DRIVER_VALUES);
+            select(renderSpinner, "Auto", RENDER_MODE_VALUES);
             applyDriverPresetToLauncher();
         }
         if (hardwareProfile.recommendedShadowResolution.isEmpty()) {
@@ -917,7 +919,8 @@ public final class MarathonLauncherActivity extends Activity {
         }
         final File logFile = new File(transferRoot, "log.txt");
         final File prevLogFile = new File(transferRoot, "log_prev.txt");
-        if (!logFile.isFile() && !prevLogFile.isFile()) {
+        if (!logFile.isFile() && !prevLogFile.isFile()
+                && !getSharedPreferences(MarathonActivity.SESSION_PREFS, MODE_PRIVATE).contains("started")) {
             showError(getString(R.string.launcher_log_missing));
             return;
         }
@@ -940,7 +943,7 @@ public final class MarathonLauncherActivity extends Activity {
                     throw new LocalizedIOException("error_io_create", transferRoot);
                 }
                 try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(bundleFile))) {
-                    writeZipTextEntry(zip, "diagnostics.txt", diagnostics);
+                    writeZipTextEntry(zip, "diagnostics.txt", diagnostics + lastGameExit(logFile));
                     if (logFile.isFile()) {
                         writeZipFileEntry(zip, "log.txt", logFile, 64L * 1024L * 1024L);
                     }
@@ -979,6 +982,42 @@ public final class MarathonLauncherActivity extends Activity {
                 });
             }
         }, "share-logs").start();
+    }
+
+    // Called on the export worker. Avoid attaching exit data for unrelated launches.
+    private String lastGameExit(File logFile) {
+        SharedPreferences session = getSharedPreferences(MarathonActivity.SESSION_PREFS, MODE_PRIVATE);
+        long started = session.getLong("started", 0);
+        int pid = session.getInt("pid", 0);
+        if (started <= 0 || pid <= 0) return "";
+        String header = "\n[Last game launch]\nstart_ms=" + started + " pid=" + pid
+            + " safe_graphics=" + session.getBoolean("safe", false)
+            + " log_modified_ms=" + logFile.lastModified() + "\n";
+        if (Build.VERSION.SDK_INT < 30) return header + "exit=unavailable (API <30)\n";
+        try {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            if (am == null) return header + "exit=unavailable\n";
+            for (android.app.ApplicationExitInfo info : am.getHistoricalProcessExitReasons(getPackageName(), pid, 8)) {
+                if (info.getPid() != pid || info.getTimestamp() < started
+                        || !getPackageName().equals(info.getProcessName())) continue;
+                String reason;
+                switch (info.getReason()) {
+                    case android.app.ApplicationExitInfo.REASON_LOW_MEMORY: reason = "low_memory"; break;
+                    case android.app.ApplicationExitInfo.REASON_CRASH_NATIVE: reason = "native_crash"; break;
+                    case android.app.ApplicationExitInfo.REASON_CRASH: reason = "java_crash"; break;
+                    case android.app.ApplicationExitInfo.REASON_ANR: reason = "anr"; break;
+                    case android.app.ApplicationExitInfo.REASON_SIGNALED: reason = "signal"; break;
+                    case android.app.ApplicationExitInfo.REASON_EXIT_SELF: reason = "self"; break;
+                    default: reason = "other";
+                }
+                return header + "exit=" + reason + " reason=" + info.getReason()
+                    + " status=" + info.getStatus() + " timestamp_ms=" + info.getTimestamp()
+                    + " pss_kb=" + info.getPss() + " rss_kb=" + info.getRss() + "\n";
+            }
+            return header + "exit=no matching record\n";
+        } catch (RuntimeException unavailable) {
+            return header + "exit=unavailable\n";
+        }
     }
 
     private String buildDiagnosticsSummary() {
@@ -1020,6 +1059,11 @@ public final class MarathonLauncherActivity extends Activity {
         }
 
         File gameRoot = AppStorage.activeGameRoot(this);
+        sb.append("Launcher selection at export: ")
+          .append(DRIVER_VALUES[Math.max(0, driverSpinner.getSelectedItemPosition())])
+          .append(" / ").append(RENDER_MODE_VALUES[Math.max(0, renderSpinner.getSelectedItemPosition())])
+          .append('\n');
+        sb.append("Launcher recommendations at export: ").append(recommendedStatus.getText()).append('\n');
         sb.append("Game root: ").append(gameRoot)
           .append(" (free ").append(formatBytes(gameRoot.getUsableSpace())).append(")\n");
         sb.append("Save root: ").append(AppStorage.saveDir(this)).append('\n');
@@ -1379,7 +1423,24 @@ public final class MarathonLauncherActivity extends Activity {
         }
     }
 
+    private void confirmSafeGraphics() {
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.launcher_safe_graphics)
+            .setMessage(R.string.launcher_safe_graphics_info)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.launcher_play, (dialog, which) -> launchGame(false, true))
+            .show();
+    }
+
     private void launchGame(boolean editControls) {
+        launchGame(editControls, false);
+    }
+
+    private void launchGame(boolean editControls, boolean safeGraphics) {
+        if (safeGraphics && AppStorage.isGameStorageLocked()) {
+            showError(getString(R.string.storage_restart));
+            return;
+        }
         if (fileOperation) { showError(getString(R.string.storage_busy)); return; }
         try {
             AppStorage.validateActiveSaveDir(this);
@@ -1387,7 +1448,7 @@ public final class MarathonLauncherActivity extends Activity {
             showError(FileErrorMessages.describe(this, exception));
             return;
         }
-        if (!saveSettings()) return;
+        if (!safeGraphics && !saveSettings()) return;
         InstallState current = inspectInstallation();
         if (!current.ready) {
             showError(current.message);
@@ -1405,7 +1466,8 @@ public final class MarathonLauncherActivity extends Activity {
             }
         }
         Intent game = new Intent(this, MarathonActivity.class);
-        game.putExtra(MarathonActivity.EXTRA_SKIP_LOGOS, skipIntro.isChecked());
+        game.putExtra(MarathonActivity.EXTRA_SAFE_GRAPHICS, safeGraphics);
+        game.putExtra(MarathonActivity.EXTRA_SKIP_LOGOS, !safeGraphics && skipIntro.isChecked());
         startActivity(game);
     }
 

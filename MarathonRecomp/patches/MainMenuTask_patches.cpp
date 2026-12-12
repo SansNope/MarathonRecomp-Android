@@ -1,3 +1,4 @@
+#include <os/logger.h>
 #include "MainMenuTask_patches.h"
 #include <hid/message/messages.h>
 #include <hid/hid.h>
@@ -13,6 +14,10 @@ static bool g_isMultiplayerP1KeyboardUser{};
 PPC_FUNC_IMPL(__imp__sub_824FFCF8);
 PPC_FUNC(sub_824FFCF8)
 {
+#ifdef __ANDROID__
+    static const bool reported = [] { LOGN("[startup] First menu update"); return true; }();
+    (void)reported;
+#endif
     const auto pMainMenuTask = reinterpret_cast<Sonicteam::MainMenuTask*>(base + ctx.r3.u32);
     const auto pHUDMainMenu = pMainMenuTask->m_pHUDMainMenu;
     const auto pDoc = pMainMenuTask->GetDoc<Sonicteam::DocMarathonState>();

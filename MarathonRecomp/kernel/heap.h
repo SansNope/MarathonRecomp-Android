@@ -14,6 +14,7 @@ struct Heap
 
     void* Alloc(size_t size);
     void* AllocPhysical(size_t size, size_t alignment);
+    void* TryAllocPhysical(size_t size, size_t alignment);
     void Free(void* ptr);
 
     size_t Size(void* ptr);

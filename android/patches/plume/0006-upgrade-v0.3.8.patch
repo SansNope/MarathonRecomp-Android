@@ -1,0 +1,397 @@
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index dae082e..e1d98e7 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -2680,7 +2680,7 @@ namespace plume {
+         return std::make_unique<D3D12SwapChain>(this, desc);
+     }
+ 
+-    void D3D12CommandQueue::executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
++    RenderSubmitResult D3D12CommandQueue::executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
+         assert(commandLists != nullptr);
+         assert(commandListCount > 0);
+ 
+@@ -2712,6 +2712,7 @@ namespace plume {
+             interfaceFence->d3d->SetEventOnCompletion(interfaceFence->fenceValue, interfaceFence->fenceEvent);
+             interfaceFence->fenceValue++;
+         }
++        return RenderSubmitResult::Submitted;
+     }
+ 
+     bool D3D12CommandQueue::waitForCommandFence(RenderCommandFence *fence) {
+diff --git a/plume_d3d12.h b/plume_d3d12.h
+index 9d871a1..58b5a60 100644
+--- a/plume_d3d12.h
++++ b/plume_d3d12.h
+@@ -264,7 +264,7 @@ namespace plume {
+         ~D3D12CommandQueue() override;
+         std::unique_ptr<RenderCommandList> createCommandList() override;
+         std::unique_ptr<RenderSwapChain> createSwapChain(const RenderSwapChainDesc &desc) override;
+-        void executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
++        RenderSubmitResult executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
+         bool waitForCommandFence(RenderCommandFence *fence) override;
+     };
+ 
+diff --git a/plume_metal.cpp b/plume_metal.cpp
+index e7f392a..a9ce841 100644
+--- a/plume_metal.cpp
++++ b/plume_metal.cpp
+@@ -3688,7 +3688,7 @@ namespace plume {
+         return std::make_unique<MetalSwapChain>(this, desc);
+     }
+ 
+-    void MetalCommandQueue::executeCommandLists(const RenderCommandList **commandLists, const uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, const uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, const uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
++    RenderSubmitResult MetalCommandQueue::executeCommandLists(const RenderCommandList **commandLists, const uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, const uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, const uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
+         assert(commandLists != nullptr);
+         assert(commandListCount > 0);
+ 
+@@ -3733,6 +3733,7 @@ namespace plume {
+ 
+         MetalCommandList *mutableCommandList = const_cast<MetalCommandList*>(interfaceCommandList);
+         mutableCommandList->commit();
++        return RenderSubmitResult::Submitted;
+     }
+ 
+     bool MetalCommandQueue::waitForCommandFence(RenderCommandFence *fence) {
+diff --git a/plume_metal.h b/plume_metal.h
+index c0c53bf..d955e60 100644
+--- a/plume_metal.h
++++ b/plume_metal.h
+@@ -545,7 +545,7 @@ namespace plume {
+         ~MetalCommandQueue() override;
+         std::unique_ptr<RenderCommandList> createCommandList() override;
+         std::unique_ptr<RenderSwapChain> createSwapChain(const RenderSwapChainDesc &desc) override;
+-        void executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
++        RenderSubmitResult executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
+         bool waitForCommandFence(RenderCommandFence *fence) override;
+     };
+ 
+diff --git a/plume_render_interface.h b/plume_render_interface.h
+index 55418ab..a9f27f3 100644
+--- a/plume_render_interface.h
++++ b/plume_render_interface.h
+@@ -281,17 +281,20 @@ namespace plume {
+         }
+     };
+ 
++    // Only a successful submit can be followed by a fence wait or present.
++    enum class RenderSubmitResult { Submitted, HostMemory, DeviceMemory, DeviceLost, Failed };
++
+     struct RenderCommandQueue {
+         virtual ~RenderCommandQueue() { }
+         virtual std::unique_ptr<RenderCommandList> createCommandList() = 0;
+         virtual std::unique_ptr<RenderSwapChain> createSwapChain(const RenderSwapChainDesc &desc) = 0;
+-        virtual void executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores = nullptr, uint32_t waitSemaphoreCount = 0, RenderCommandSemaphore **signalSemaphores = nullptr, uint32_t signalSemaphoreCount = 0, RenderCommandFence *signalFence = nullptr) = 0;
++        virtual RenderSubmitResult executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores = nullptr, uint32_t waitSemaphoreCount = 0, RenderCommandSemaphore **signalSemaphores = nullptr, uint32_t signalSemaphoreCount = 0, RenderCommandFence *signalFence = nullptr) = 0;
+         // Returns true after successful completion and any backend fence reset.
+         virtual bool waitForCommandFence(RenderCommandFence *fence) = 0;
+ 
+         // Concrete implementation shortcuts.
+-        inline void executeCommandLists(const RenderCommandList *commandList, RenderCommandFence *signalFence = nullptr) {
+-            executeCommandLists(&commandList, 1, nullptr, 0, nullptr, 0, signalFence);
++        inline RenderSubmitResult executeCommandLists(const RenderCommandList *commandList, RenderCommandFence *signalFence = nullptr) {
++            return executeCommandLists(&commandList, 1, nullptr, 0, nullptr, 0, signalFence);
+         }
+     };
+ 
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index c31587f..391f3d0 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -1829,6 +1829,9 @@ namespace plume {
+     };
+ 
+     struct RenderDeviceCapabilities {
++        // Vulkan overrides this with the selected direct queue family's limits.
++        uint32_t timestampValidBits = 64;
++
+         // Geometry shaders.
+         bool geometryShader = false;
+ 
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index a8c8452..140aee8 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -2559,103 +2559,57 @@ namespace plume {
+         }
+ #   endif
+ 
+-        VkBool32 presentSupported = false;
+-        VkPhysicalDevice physicalDevice = commandQueue->device->physicalDevice;
+-        res = vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, commandQueue->familyIndex, surface, &presentSupported);
+-        if (res != VK_SUCCESS) {
+-            fprintf(stderr, "vkGetPhysicalDeviceSurfaceSupportKHR failed with error code 0x%X.\n", res);
++        requestedTextureCount = desc.textureCount;
++        if (!selectSurfaceSettings())
+             return;
+-        }
+-
+-        if (!presentSupported) {
+-            fprintf(stderr, "Command queue does not support present.\n");
+-            return;
+-        }
+-
+-        VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
+-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &surfaceCapabilities);
+-
+-        // Pick an alpha compositing mode
+-        if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+-        }
+-        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+-        }
+-        else {
+-            fprintf(stderr, "No known supported alpha compositing mode\n");
+-            return;
+-        }
+-
+-        // Clamp the requested buffer count between the bounds of the surface capabilities. A zero
+-        // maxImageCount means there is no upper limit.
+-        const uint32_t requestedTextureCount = desc.textureCount;
+-        this->desc.textureCount = std::max(desc.textureCount, surfaceCapabilities.minImageCount);
+-        if (surfaceCapabilities.maxImageCount != 0) {
+-            this->desc.textureCount = std::min(this->desc.textureCount, surfaceCapabilities.maxImageCount);
+-        }
+ 
+-        fprintf(stderr, "Swap chain capabilities: minImageCount %u, maxImageCount %u, requested %u, using %u.\n",
+-            surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount, requestedTextureCount, this->desc.textureCount);
+-
+-        uint32_t surfaceFormatCount = 0;
+-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, nullptr);
+-
+-        std::vector<VkSurfaceFormatKHR> surfaceFormats(surfaceFormatCount);
+-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, surfaceFormats.data());
+-
+-        uint32_t presentModeCount = 0;
+-        vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr);
+-
+-        std::vector<VkPresentModeKHR> presentModes(presentModeCount);
+-        vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data());
+-        immediatePresentModeSupported = std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != presentModes.end();
+-        mailboxPresentModeSupported = std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end();
++        setVsyncEnabled(true);
++        commandQueue->swapChains.insert(this);
++    }
+ 
+-        // Check if the format we requested is part of the supported surface formats.
+-        std::vector<VkSurfaceFormatKHR> compatibleSurfaceFormats;
+-        VkFormat requestedFormat = toVk(desc.format);
+-        for (uint32_t i = 0; i < surfaceFormatCount; i++) {
+-            if (surfaceFormats[i].format == requestedFormat) {
+-                compatibleSurfaceFormats.emplace_back(surfaceFormats[i]);
+-                break;
+-            }
++    bool VulkanSwapChain::selectSurfaceSettings() {
++        pickedSurfaceFormat = {};
++        const VkPhysicalDevice physicalDevice = commandQueue->device->physicalDevice;
++        VkBool32 supported = VK_FALSE;
++        VkResult res = vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, commandQueue->familyIndex, surface, &supported);
++        if (res != VK_SUCCESS || !supported) {
++            fprintf(stderr, "Vulkan presentation unavailable on this surface (result %d).\n", int(res));
++            return false;
+         }
+ 
+-        if (compatibleSurfaceFormats.empty()) {
+-            fprintf(stderr, "No compatible surface formats were found.\n");
+-            return;
+-        }
++        uint32_t count = 0;
++        if (vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &count, nullptr) != VK_SUCCESS || !count)
++            return false;
++        std::vector<VkSurfaceFormatKHR> formats(count);
++        if (vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &count, formats.data()) != VK_SUCCESS)
++            return false;
+ 
+-        // Pick the preferred color space, if not available, pick whatever first shows up on the list.
+-        for (const VkSurfaceFormatKHR &surfaceFormat : compatibleSurfaceFormats) {
+-            if (surfaceFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+-                pickedSurfaceFormat = surfaceFormat;
++        for (uint32_t i = 0; i < count; ++i) {
++            if (formats[i].format != toVk(desc.format))
++                continue;
++            pickedSurfaceFormat = formats[i];
++            if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+                 break;
+-            }
+         }
+-
+         if (pickedSurfaceFormat.format == VK_FORMAT_UNDEFINED) {
+-            pickedSurfaceFormat = compatibleSurfaceFormats[0];
++            fprintf(stderr, "No compatible Vulkan surface format for %d.\n", int(toVk(desc.format)));
++            return false;
+         }
+ 
+-        // Sets the required presentation mode.
+-        setVsyncEnabled(true);
+-
+-        // Pick an alpha compositing mode, prefer opaque over inherit.
+-        if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+-        }
+-        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
++        count = 0;
++        if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &count, nullptr) != VK_SUCCESS || !count) {
++            pickedSurfaceFormat = {};
++            return false;
+         }
+-        else {
+-            fprintf(stderr, "No supported alpha compositing mode was found.\n");
+-            return;
++        std::vector<VkPresentModeKHR> modes(count);
++        if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &count, modes.data()) != VK_SUCCESS || !count) {
++            pickedSurfaceFormat = {};
++            return false;
+         }
+-
+-        // Parent command queue should track this swap chain.
+-        commandQueue->swapChains.insert(this);
++        modes.resize(count);
++        immediatePresentModeSupported = std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end();
++        mailboxPresentModeSupported = std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end();
++        return true;
+     }
+ 
+     VulkanSwapChain::~VulkanSwapChain() {
+@@ -2741,6 +2695,8 @@ namespace plume {
+     }
+ 
+     bool VulkanSwapChain::resize() {
++        if (surface == VK_NULL_HANDLE || pickedSurfaceFormat.format == VK_FORMAT_UNDEFINED)
++            return false;
+         uint32_t windowWidth, windowHeight;
+         getWindowSize(windowWidth, windowHeight);
+ 
+@@ -2795,7 +2751,14 @@ namespace plume {
+         VkSwapchainCreateInfoKHR createInfo = {};
+         createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+         createInfo.surface = surface;
+-        createInfo.minImageCount = desc.textureCount;
++        // A driver can allocate more images than requested. Never feed its actual
++        // count back as a minimum, especially when Android replaces the surface.
++        createInfo.minImageCount = std::max(requestedTextureCount, surfaceCapabilities.minImageCount);
++        if (surfaceCapabilities.maxImageCount)
++            createInfo.minImageCount = std::min(createInfo.minImageCount, surfaceCapabilities.maxImageCount);
++        fprintf(stderr, "Swap chain capabilities: minImageCount %u, maxImageCount %u, requested %u, using %u, usage 0x%X.\n",
++            surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount, requestedTextureCount,
++            createInfo.minImageCount, surfaceCapabilities.supportedUsageFlags);
+         createInfo.imageFormat = pickedSurfaceFormat.format;
+         createInfo.imageColorSpace = pickedSurfaceFormat.colorSpace;
+         createInfo.imageExtent = fullExtent;
+@@ -2811,7 +2774,28 @@ namespace plume {
+         }
+ #   endif
+         createInfo.imageArrayLayers = 1;
++#   if defined(__ANDROID__)
++        // The final pass samples an intermediate texture and writes the swapchain as color.
++        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++#   else
+         createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++#   endif
++        if ((surfaceCapabilities.supportedUsageFlags & createInfo.imageUsage) != createInfo.imageUsage) {
++            fprintf(stderr, "Unsupported swapchain usage 0x%X.\n", createInfo.imageUsage);
++            return false;
++        }
++        if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR)
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
++        else
++            return false;
++        if (!(surfaceCapabilities.supportedTransforms & pickedTransform))
++            return false;
+         createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+         createInfo.preTransform = pickedTransform;
+         createInfo.compositeAlpha = pickedAlphaFlag;
+@@ -2846,7 +2830,7 @@ namespace plume {
+ 
+         uint32_t retrievedImageCount = 0;
+         res = vkGetSwapchainImagesKHR(commandQueue->device->vk, vk, &retrievedImageCount, nullptr);
+-        if (res != VK_SUCCESS || retrievedImageCount < desc.textureCount) {
++        if (res != VK_SUCCESS || retrievedImageCount < createInfo.minImageCount) {
+             releaseSwapChain();
+             fprintf(stderr, "Image count differs from the texture count.\n");
+             return false;
+@@ -2969,17 +2953,10 @@ namespace plume {
+             return false;
+         }
+ 
+-        // Composite alpha support belongs to the surface, so re-pick it for the new one.
+-        // The picked surface format is a physical device property and carries over.
+-        VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
+-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
+-        if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+-        }
+-        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+-        }
+-
++        const bool vsync = requiredPresentMode != VK_PRESENT_MODE_IMMEDIATE_KHR;
++        if (!selectSurfaceSettings())
++            return false;
++        setVsyncEnabled(vsync);
+         return true;
+ #   else
+         return RenderSwapChain::recreateSurface(newRenderWindow);
+@@ -4556,7 +4533,7 @@ namespace plume {
+         return std::make_unique<VulkanSwapChain>(this, desc);
+     }
+ 
+-    void VulkanCommandQueue::executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
++    RenderSubmitResult VulkanCommandQueue::executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
+         assert(commandLists != nullptr);
+         assert(commandListCount > 0);
+ 
+@@ -4615,8 +4592,14 @@ namespace plume {
+ 
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkQueueSubmit failed with error code 0x%X.\n", res);
+-            return;
++            switch (res) {
++            case VK_ERROR_OUT_OF_HOST_MEMORY: return RenderSubmitResult::HostMemory;
++            case VK_ERROR_OUT_OF_DEVICE_MEMORY: return RenderSubmitResult::DeviceMemory;
++            case VK_ERROR_DEVICE_LOST: return RenderSubmitResult::DeviceLost;
++            default: return RenderSubmitResult::Failed;
++            }
+         }
++        return RenderSubmitResult::Submitted;
+     }
+     
+     bool VulkanCommandQueue::waitForCommandFence(RenderCommandFence *fence) {
+@@ -5102,6 +5085,8 @@ namespace plume {
+             return;
+         }
+ 
++        capabilities.timestampValidBits = queueFamilyProperties[queueFamilyIndices[toFamilyIndex(RenderCommandListType::DIRECT)]].timestampValidBits;
++
+         // Create the struct to store the virtual queues.
+         queueFamilies.resize(queueFamilyCount);
+ 
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index ca57ced..5ebc806 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -249,6 +249,8 @@ namespace plume {
+ 
+     struct VulkanSwapChain : RenderSwapChain {
+         RenderSwapChainDesc desc;
++        uint32_t requestedTextureCount = 0;
++        bool selectSurfaceSettings();
+         VkSwapchainKHR vk = VK_NULL_HANDLE;
+         VulkanCommandQueue *commandQueue = nullptr;
+         VkSurfaceKHR surface = VK_NULL_HANDLE;
+@@ -453,7 +455,7 @@ namespace plume {
+         ~VulkanCommandQueue() override;
+         std::unique_ptr<RenderCommandList> createCommandList() override;
+         std::unique_ptr<RenderSwapChain> createSwapChain(const RenderSwapChainDesc &desc) override;
+-        void executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
++        RenderSubmitResult executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
+         bool waitForCommandFence(RenderCommandFence *fence) override;
+     };
+ 

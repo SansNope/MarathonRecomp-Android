@@ -10,7 +10,7 @@
 // namespace (plume_vulkan.cpp) without matching a C++ namespace across that boundary.
 extern "C" void* AndroidGetCustomVulkanLoader();
 
-// Called by Video only after both the Vulkan device and a usable swapchain exist. This is
+// Called by Video only after the first successful queue present. This is
 // deliberately separate from AndroidGetCustomVulkanLoader(): dlopen/vkGetInstanceProcAddr
 // succeeding does not prove that the selected driver can finish Vulkan startup.
 void AndroidMarkVulkanStartupSuccessful();

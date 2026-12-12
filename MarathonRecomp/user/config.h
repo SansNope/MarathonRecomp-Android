@@ -314,6 +314,8 @@ public:
     static void Load();
     static void Save();
 
+    // One session only. Never serialize this override or the resulting settings.
+    static inline bool s_safeGraphics = false;
     static bool IsLowGraphicsEnabled();
     static EShadowResolution GetEffectiveShadowResolution();
     static uint32_t GetShadowMapResolutionOverride();

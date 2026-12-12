@@ -925,6 +925,8 @@ void Config::Load()
 
 void Config::Save()
 {
+    if (s_safeGraphics)
+        return;
     LOGN("Saving configuration...");
 
     auto userPath = GetUserPath();
@@ -980,11 +982,13 @@ static bool HasGraphicsMarker(const char* name)
 bool Config::IsLowGraphicsEnabled()
 {
     static const bool enabled = HasGraphicsMarker("low_graphics.enabled");
-    return enabled;
+    return s_safeGraphics || enabled;
 }
 
 uint32_t Config::GetShadowMapResolutionOverride()
 {
+    if (s_safeGraphics)
+        return 256;
 #ifdef __ANDROID__
     static const uint32_t resolution = []
     {
@@ -1015,19 +1019,19 @@ uint32_t Config::GetShadowMapResolutionOverride()
 bool Config::LimitObjectShadowCascades()
 {
     static const bool enabled = HasGraphicsMarker("limit_object_shadow_cascades.enabled");
-    return enabled;
+    return s_safeGraphics || enabled;
 }
 
 bool Config::UseShortShadowDistance()
 {
     static const bool enabled = HasGraphicsMarker("short_shadow_distance.enabled");
-    return enabled;
+    return s_safeGraphics || enabled;
 }
 
 bool Config::IsBloomDisabled()
 {
     static const bool disabled = HasGraphicsMarker("bloom.disabled");
-    return disabled;
+    return s_safeGraphics || disabled;
 }
 
 EShadowResolution Config::GetEffectiveShadowResolution()

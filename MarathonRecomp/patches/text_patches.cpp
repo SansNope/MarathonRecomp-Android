@@ -11,18 +11,22 @@ PPC_FUNC_IMPL(__imp__sub_825ECB48);
 PPC_FUNC(sub_825ECB48)
 {
     auto* pMessage = (const char*)(base + ctx.r5.u32);
+    const auto keyHash = HashStr(pMessage);
     void* pNewMessage = nullptr;
 
     for (auto& redirect : TextPatches::s_redirectedMessages)
     {
-        if (HashStr(pMessage) != redirect.first)
+        if (keyHash != redirect.first)
             continue;
 
         pNewMessage = g_userHeap.Alloc(strlen(redirect.second) + 1);
 
+        if (!pNewMessage)
+            break;
         strcpy((char*)pNewMessage, redirect.second);
 
         ctx.r5.u32 = g_memory.MapVirtual(pNewMessage);
+        break;
     }
 
     __imp__sub_825ECB48(ctx, base);
@@ -30,55 +34,37 @@ PPC_FUNC(sub_825ECB48)
     if (pNewMessage)
         g_userHeap.Free(pNewMessage);
 
-    static uint16_t* s_replacementStringPool{};
-    static ELanguage s_replacementStringPoolLanguage{};
-    static bool s_usePS3TypoFixes{};
+    if (!ctx.r3.u32)
+        return;
 
-    auto& replacedMessages = Config::UsePS3TypoFixes ? TextPatches::s_replacedMessagesPS3 : TextPatches::s_replacedMessages;
-
-    if (s_replacementStringPoolLanguage != Config::Language || s_usePS3TypoFixes != Config::UsePS3TypoFixes)
+    // Each card owns its replacement. A language change cannot invalidate live cards.
+    const auto& replacements = Config::UsePS3TypoFixes ? TextPatches::s_replacedMessagesPS3 : TextPatches::s_replacedMessages;
+    for (const auto& replacement : replacements)
     {
-        auto length = 0;
-
-        // Compute string pool length.
-        for (auto& replacement : replacedMessages)
-            length += (Localise(replacement.second.pKey).length() * 2) + 2;
-
-        if (s_replacementStringPool)
-            g_userHeap.Free(s_replacementStringPool);
-
-        s_replacementStringPool = (uint16_t*)g_userHeap.Alloc(length);
-        s_replacementStringPoolLanguage = Config::Language;
-        s_usePS3TypoFixes = Config::UsePS3TypoFixes;
-
-        auto stringPoolPos = s_replacementStringPool;
-
-        for (auto& replacement : replacedMessages)
-        {
-            auto& message = Localise(replacement.second.pKey);
-            auto  wideMessage = TransformUTF8ToWString(message);
-            auto  wideMessageLen = wideMessage.length() + 1;
-
-            replacement.second.pGuestText = stringPoolPos;
-
-            for (size_t i = 0; i < wideMessageLen; i++)
-            {
-                *stringPoolPos = ByteSwap(wideMessage.c_str()[i]);
-                stringPoolPos++;
-            }
-        }
-    }
-
-    auto pspTextCard = (boost::shared_ptr<Sonicteam::TextCard>*)(base + ctx.r3.u32);
-    
-    for (auto& replacement : replacedMessages)
-    {
-        if (HashStr(pMessage) != replacement.first)
+        if (keyHash != replacement.first)
             continue;
 
-        pspTextCard->get()->m_spResource = boost::make_shared<uint8_t>(0, 0x820334C4);
-        pspTextCard->get()->m_pText = replacement.second.pGuestText;
-        pspTextCard->get()->m_pVariables = (const char*)0x8200139C;
+        auto* card = reinterpret_cast<boost::shared_ptr<Sonicteam::TextCard>*>(base + ctx.r3.u32)->get();
+        if (!card)
+            return;
+        const auto text = TransformUTF8ToWString(Localise(replacement.second.pKey));
+        const auto length = text.length() + 1;
+        auto* guestText = static_cast<uint16_t*>(g_userHeap.Alloc(length * sizeof(uint16_t)));
+        if (!guestText)
+            return;
+        for (size_t i = 0; i < length; ++i)
+            guestText[i] = ByteSwap(static_cast<uint16_t>(text.c_str()[i]));
+
+        auto resource = boost::make_shared<uint8_t>(reinterpret_cast<uint8_t*>(guestText), 0x820334C4);
+        if (!resource.get())
+        {
+            g_userHeap.Free(guestText);
+            return;
+        }
+        card->m_spResource = std::move(resource);
+        card->m_pText = guestText;
+        card->m_pVariables = reinterpret_cast<const char*>(0x8200139C);
+        break;
     }
 }
 

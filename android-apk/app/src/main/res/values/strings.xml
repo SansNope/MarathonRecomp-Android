@@ -53,6 +53,8 @@
     <string name="launcher_depth_d24s8">Prefer D24_S8 depth/stencil format (Mali experiment)</string>
     <string name="launcher_color_copy_transfer">Use Vulkan transfer for RGBA8 color copies (experiment)</string>
     <string name="launcher_open_logs">Open logs</string>
+    <string name="launcher_safe_graphics">Safe graphics launch</string>
+    <string name="launcher_safe_graphics_info">Launch once with the system Vulkan driver, low graphics, 60 FPS and a scene scale of at most 50%. The pipeline cache is bypassed. Configuration changes during this session will not be saved. Game progress is saved normally.</string>
     <string name="launcher_share_logs">Share log</string>
     <string name="launcher_recommended">Recommended settings</string>
     <string name="launcher_recommended_all">The listed settings are at their recommended values.</string>

@@ -50,6 +50,8 @@
     <string name="launcher_depth_d24s8">Формат глубины D24_S8 вместо D32F_S8 (эксперимент, Mali)</string>
     <string name="launcher_color_copy_transfer">Vulkan transfer для полноразмерных копий RGBA8 (эксперимент)</string>
     <string name="launcher_open_logs">Открыть логи</string>
+    <string name="launcher_safe_graphics">Безопасный запуск</string>
+    <string name="launcher_safe_graphics_info">Игра запустится один раз с системным драйвером Vulkan, облегчённой графикой, лимитом 60 FPS и масштабом сцены до 50%. Кэш конвейеров использоваться не будет. Изменения настроек в этом сеансе не сохранятся. Игровой прогресс сохраняется как обычно.</string>
     <string name="launcher_share_logs">Поделиться логом</string>
     <string name="launcher_recommended">Рекомендуемые настройки</string>
     <string name="launcher_recommended_all">Перечисленные настройки имеют рекомендуемые значения.</string>

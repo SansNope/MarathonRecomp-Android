@@ -385,7 +385,7 @@ static void PrepareVulkanStartup()
         }
         else
         {
-            ForceSafeVulkanFallback(previousState, "the previous custom-driver Vulkan startup did not reach a usable swapchain");
+            ForceSafeVulkanFallback(previousState, "the previous custom-driver Vulkan startup did not present its first frame");
         }
         return;
     }
@@ -414,7 +414,7 @@ static void PrepareVulkanStartup()
 
         previousState = exhaustedState;
         LOGF_WARNING("Vulkan boot recovery: the one-time System + RenderMode Auto recovery did not "
-            "reach a usable swapchain. Automatic recovery is now exhausted for driver={} / render mode={} "
+            "present its first frame. Automatic recovery is now exhausted for driver={} / render mode={} "
             "to prevent a restart loop; trying the configured selection without modifying Config.",
             VulkanDriverName(previousState.configuredDriver), RenderModeName(previousState.configuredRenderMode));
     }
@@ -463,7 +463,7 @@ static bool ArmCustomVulkanStartup()
     g_armCustomVulkanStartup = false;
     g_vulkanStartupStateActive = true;
     LOGF("Vulkan boot recovery: armed custom startup marker (driver={}, render mode={}); "
-        "it will be cleared only after device + usable swapchain creation.",
+        "it will be cleared only after the first successful Vulkan present.",
         VulkanDriverName(state.configuredDriver), RenderModeName(state.configuredRenderMode));
     return true;
 }
@@ -1110,6 +1110,13 @@ void *AndroidGetCustomVulkanLoader()
     // glitch is in the display stack, not in a particular driver build.
     ApplyFdDevFeatures();
 
+    if (Config::s_safeGraphics)
+    {
+        // Leave any automatic recovery state for the next normal launch.
+        ApplyRenderMode(EAndroidRenderMode::Auto, false);
+        LOG("Android Vulkan driver mode: System (one-time safe graphics launch).");
+        return nullptr;
+    }
     PrepareVulkanStartup();
 
     // Recovery bypasses custom-driver provisioning/import processing as well as dlopen. This
@@ -1225,7 +1232,7 @@ void *AndroidGetCustomVulkanLoader()
     {
         // Auto can recover from a removed imported driver without making the app
         // unbootable. Explicit Imported remains explicit and falls back to System.
-        if (g_runtimeVulkanDriver == EAndroidVulkanDriver::Auto && driverName != BUNDLED_DRIVER_NAME)
+        if (!knownNonAdreno && g_runtimeVulkanDriver == EAndroidVulkanDriver::Auto && driverName != BUNDLED_DRIVER_NAME)
         {
             driverName = BUNDLED_DRIVER_NAME;
             driverPath = turnipDir + driverName;
@@ -1307,8 +1314,20 @@ void *AndroidGetCustomVulkanLoader()
 
 void AndroidMarkVulkanStartupSuccessful()
 {
-    if (!g_vulkanStartupPrepared || g_vulkanStartupSuccessReported)
+    if (g_vulkanStartupSuccessReported)
         return;
+
+    static bool loggedFirstPresent = false;
+    if (!loggedFirstPresent)
+    {
+        LOG("[startup] First successful Vulkan present");
+        loggedFirstPresent = true;
+    }
+    if (!g_vulkanStartupPrepared)
+    {
+        g_vulkanStartupSuccessReported = true;
+        return;
+    }
 
     if (!g_vulkanStartupStateActive)
     {
@@ -1318,11 +1337,11 @@ void AndroidMarkVulkanStartupSuccessful()
 
     if (!RemoveVulkanStartupState())
     {
-        LOG_ERROR("Vulkan boot recovery: device + swapchain are usable, but the startup marker could not be cleared.");
+        LOG_ERROR("Vulkan boot recovery: first present succeeded, but the startup marker could not be cleared.");
         return;
     }
 
     g_vulkanStartupStateActive = false;
     g_vulkanStartupSuccessReported = true;
-    LOG("Vulkan boot recovery: device + usable swapchain created successfully; startup marker cleared.");
+    LOG("Vulkan boot recovery: first present succeeded; startup marker cleared.");
 }

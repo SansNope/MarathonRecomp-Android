@@ -6,9 +6,9 @@ MarathonRecomp-Android is an unofficial Android port of the static recompilation
 
 **Requirements** · Android 10 (API 29) or later, an ARM64 device (`arm64-v8a`) with Vulkan, and game files extracted from your own legally acquired Xbox 360 copy.
 
-## Latest release · v0.3.7
+## Latest release · v0.3.8
 
-v0.3.7 adds native ARM64 Havok MOPP raycasts, larger batches of draw commands, and launcher recommendations based on the device's CPU and GPU. The Advanced menu has three opt-in Vulkan settings. Upstream fixes include support for two packed 16-bit DDS formats and improved handling of damaged game and DLC files. [v0.3.7 release notes](docs/android/RELEASE-v0.3.7.md) · [Release history](https://github.com/SansNope/MarathonRecomp-Android/releases)
+If the game fails to start, try **Advanced → Safe graphics launch** for one session with the system driver. v0.3.8 also updates Vulkan checks when returning from the background, device recommendations and startup diagnostics. [v0.3.8 release notes](docs/android/RELEASE-v0.3.8.md) · [Release history](https://github.com/SansNope/MarathonRecomp-Android/releases)
 
 **Wave Ocean workaround.** If Tails falls short after a launch ring with Unlocked FPS, set the game to 60 FPS for that section.
 
@@ -21,7 +21,7 @@ v0.3.7 adds native ARM64 Havok MOPP raycasts, larger batches of draw commands, a
 
 ## Compatibility and testing
 
-Compatibility and performance depend on the GPU and Vulkan driver. Gameplay testing of the final v0.3.7 APK is pending. The table shows results from earlier versions.
+Compatibility and performance depend on the GPU and Vulkan driver. On a POCO F5 with Android 17 and Turnip, v0.3.8-test1 resumed twice after switching apps. Only the manifest changed in the final APK, which has not been tested on a device. The table covers earlier versions.
 
 | Device | GPU | Gameplay checked |
 |---|---|---|

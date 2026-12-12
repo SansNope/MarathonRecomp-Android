@@ -12,6 +12,8 @@ namespace boost
 
         auto* counted = (detail::sp_counted_impl_p<T>*)g_userHeap.Alloc(sizeof(detail::sp_counted_impl_p<T>));
 
+        if (!counted)
+            return sp;
         new (counted) detail::sp_counted_impl_p<T>(p);
 
         sp.px = p;

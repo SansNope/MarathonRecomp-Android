@@ -3,6 +3,9 @@
 #include "memory.h"
 #include "function.h"
 #include "xdm.h"
+#include <cstdlib>
+#include <cstdint>
+#include <os/logger.h>
 
 constexpr size_t RESERVED_BEGIN = 0x7FEA0000;
 constexpr size_t RESERVED_END = 0xA0000000;
@@ -22,12 +25,26 @@ void* Heap::Alloc(size_t size)
 
 void* Heap::AllocPhysical(size_t size, size_t alignment)
 {
+    if (void* ptr = TryAllocPhysical(size, alignment))
+        return ptr;
+
+    // Legacy callers construct objects in-place and cannot handle a null allocation.
+    LOGF_ERROR("Guest physical heap exhausted ({} bytes, alignment {}).", size, alignment);
+    std::_Exit(1);
+}
+
+void* Heap::TryAllocPhysical(size_t size, size_t alignment)
+{
     size = std::max<size_t>(1, size);
     alignment = alignment == 0 ? 0x1000 : std::max<size_t>(16, alignment);
 
     std::lock_guard lock(physicalMutex);
 
+    if (size > SIZE_MAX - alignment)
+        return nullptr;
     void* ptr = o1heapAllocate(physicalHeap, size + alignment);
+    if (!ptr)
+        return nullptr;
     size_t aligned = ((size_t)ptr + alignment) & ~(alignment - 1);
 
     *((void**)aligned - 1) = ptr;

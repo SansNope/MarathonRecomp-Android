@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <algorithm>
 #include <stdafx.h>
 #ifdef __x86_64__
 #include <cpuid.h>
@@ -209,6 +210,9 @@ int main(int argc, char *argv[])
         LOGN_WARNING("OS does not support registry.");
 
     os::logger::Init();
+#ifdef __ANDROID__
+    LOGN("[startup] Native logger ready");
+#endif
 
     PreloadContext preloadContext;
     preloadContext.PreloadExecutable();
@@ -227,6 +231,10 @@ int main(int argc, char *argv[])
         useDefaultWorkingDirectory = useDefaultWorkingDirectory || (strcmp(argv[i], "--use-cwd") == 0);
         forceInstallationCheck = forceInstallationCheck || (strcmp(argv[i], "--install-check") == 0);
         graphicsApiRetry = graphicsApiRetry || (strcmp(argv[i], "--graphics-api-retry") == 0);
+#ifdef __ANDROID__
+        if (strcmp(argv[i], "--safe-graphics") == 0)
+            Config::s_safeGraphics = true;
+#endif
         App::s_isSkipLogos = App::s_isSkipLogos || (strcmp(argv[i], "--skip-logos") == 0);
 
         if (strcmp(argv[i], "--sdl-video-driver") == 0)
@@ -250,6 +258,16 @@ int main(int argc, char *argv[])
 #endif
 
     Config::Load();
+#ifdef __ANDROID__
+    if (Config::s_safeGraphics)
+    {
+        Config::FPS = 60;
+        Config::ResolutionScale = std::min(float(Config::ResolutionScale), 0.5f);
+        Config::VSync = true;
+        LOGN("[startup] Safe graphics for this launch only. Config writes disabled.");
+    }
+    os::android::LogLauncherSwitches();
+#endif
 
     if (forceInstallationCheck)
     {
@@ -327,7 +345,7 @@ int main(int argc, char *argv[])
     LOGN_WARNING(modulePath.string());
 
 #ifdef __ANDROID__
-    os::android::LogLauncherSwitches();
+    LOGN("[startup] Starting guest");
 
     // The guest entry point runs on this (unnamed) thread.
     os::android::thread_hints::ApplyToMainThread();

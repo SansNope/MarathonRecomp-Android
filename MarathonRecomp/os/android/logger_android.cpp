@@ -671,9 +671,7 @@ static void LogDeviceInfo()
     }
 }
 
-// The launcher's game switches are marker files in the game root (*.enabled / *.disabled); with
-// no marker every switch is at its recommended setting. Listing the markers present shows a
-// changed switch in a tester's log without comparing numbers first.
+// Marker files encode settings, including hardware-specific recommendations.
 void os::android::LogLauncherSwitches()
 {
     const auto isMarker = [](const std::string& name)
@@ -698,7 +696,7 @@ void os::android::LogLauncherSwitches()
     }
 
     std::sort(markers.begin(), markers.end());
-    std::string line = markers.empty() ? "all at the recommended settings (no marker files)" : "differ from the recommended settings:";
+    std::string line = markers.empty() ? "no marker files" : "active marker files:";
     for (const std::string& marker : markers)
         line += " " + marker;
 

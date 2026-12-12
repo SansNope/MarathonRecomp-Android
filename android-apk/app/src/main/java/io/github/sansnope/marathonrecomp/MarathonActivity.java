@@ -21,14 +21,26 @@ import java.nio.charset.StandardCharsets;
  */
 public class MarathonActivity extends SDLActivity {
     private static final String TAG = "MarathonActivity";
+    static final String EXTRA_SAFE_GRAPHICS = "io.github.sansnope.marathonrecomp.SAFE_GRAPHICS";
+    static final String SESSION_PREFS = "game_session";
+
+    private boolean safeGraphics() {
+        return getIntent() != null && getIntent().getBooleanExtra(EXTRA_SAFE_GRAPHICS, false);
+    }
 
     /** Launcher -> game: pass --skip-logos to main(). */
     static final String EXTRA_SKIP_LOGOS = "io.github.sansnope.marathonrecomp.SKIP_LOGOS";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Save before SDL loads native libraries so early crashes can be matched by PID and time.
+        getSharedPreferences(SESSION_PREFS, MODE_PRIVATE).edit()
+            .putLong("started", System.currentTimeMillis())
+            .putInt("pid", android.os.Process.myPid())
+            .putBoolean("safe", safeGraphics())
+            .commit();
         super.onCreate(savedInstanceState);
-        applyPreferredRefreshRate(readConfiguredTargetFps());
+        applyPreferredRefreshRate(safeGraphics() ? 60.0f : readConfiguredTargetFps());
     }
 
     @Override
@@ -38,6 +50,7 @@ public class MarathonActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
+        if (safeGraphics()) return new String[] { "--safe-graphics" };
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_SKIP_LOGOS, false)) {
             return new String[] { "--skip-logos" };
         }
